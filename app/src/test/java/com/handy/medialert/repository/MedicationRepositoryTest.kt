@@ -4,6 +4,7 @@ import com.handy.medialert.data.dao.MedicationDao
 import com.handy.medialert.data.dao.StockLogDao
 import com.handy.medialert.data.entity.FrequencyType
 import com.handy.medialert.data.entity.Medication
+import com.handy.medialert.data.entity.RestockStrategy
 import com.handy.medialert.data.entity.StockLog
 import com.handy.medialert.data.entity.StockLogType
 import io.mockk.*
@@ -13,6 +14,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
+import java.time.LocalDate
 
 class MedicationRepositoryTest {
 
@@ -131,11 +133,12 @@ class MedicationRepositoryTest {
     @Test
     fun addStock_updatesStockAndLogsPurchase() = runTest {
         coEvery { medicationDao.getById(1L) } returns sampleMedication
+        val restockDate = LocalDate.of(2026, 12, 18)
 
-        repository.addStock(1L, 14.0, "采购")
+        repository.addStock(1L, 14.0, "采购", restockDate = restockDate)
 
-        // 验证库存更新: 28 + 14 = 42
-        coVerify { medicationDao.updateStock(1L, 42.0) }
+        // 验证库存更新: 28 + 14 = 42；默认策略从补充日重新计算，startDate = 补充日
+        coVerify { medicationDao.updateStockAndStartDate(1L, 42.0, restockDate) }
 
         // 验证日志记录
         coVerify {
@@ -149,12 +152,98 @@ class MedicationRepositoryTest {
     }
 
     @Test
+    fun addStock_resetStrategy_setsStartDateToRestockDate() = runTest {
+        val oldStart = LocalDate.of(2026, 1, 1)
+        val medication = sampleMedication.copy(startDate = oldStart)
+        coEvery { medicationDao.getById(1L) } returns medication
+        val restockDate = LocalDate.of(2026, 12, 18)
+
+        repository.addStock(
+            medicationId = 1L,
+            quantity = 14.0,
+            strategy = RestockStrategy.RESET_FROM_RESTOCK_DATE,
+            restockDate = restockDate
+        )
+
+        coVerify { medicationDao.updateStockAndStartDate(1L, 42.0, restockDate) }
+    }
+
+    @Test
+    fun addStock_keepOriginalStrategy_retainsStartDate() = runTest {
+        val oldStart = LocalDate.of(2026, 1, 1)
+        val medication = sampleMedication.copy(startDate = oldStart)
+        coEvery { medicationDao.getById(1L) } returns medication
+
+        repository.addStock(
+            medicationId = 1L,
+            quantity = 14.0,
+            strategy = RestockStrategy.KEEP_ORIGINAL_START,
+            restockDate = LocalDate.of(2026, 12, 18)
+        )
+
+        // 沿用原起点：startDate 保持不变，仅累加库存
+        coVerify { medicationDao.updateStockAndStartDate(1L, 42.0, oldStart) }
+    }
+
+    @Test
+    fun addStock_keepOriginalStrategyWithNullStartDate_keepsNull() = runTest {
+        val medication = sampleMedication.copy(startDate = null)
+        coEvery { medicationDao.getById(1L) } returns medication
+
+        repository.addStock(
+            medicationId = 1L,
+            quantity = 14.0,
+            strategy = RestockStrategy.KEEP_ORIGINAL_START,
+            restockDate = LocalDate.of(2026, 12, 18)
+        )
+
+        // startDate 为 null 时保持 null，effectiveStart 仍回退到 createdAt（原耗尽日期基准）
+        coVerify { medicationDao.updateStockAndStartDate(1L, 42.0, null) }
+    }
+
+    @Test
     fun addStock_medicatioNotFound_doesNothing() = runTest {
         coEvery { medicationDao.getById(999L) } returns null
 
         repository.addStock(999L, 14.0)
 
-        coVerify(exactly = 0) { medicationDao.updateStock(any(), any()) }
+        coVerify(exactly = 0) { medicationDao.updateStockAndStartDate(any(), any(), any()) }
+        coVerify(exactly = 0) { stockLogDao.insert(any()) }
+    }
+
+    @Test
+    fun addStock_runsInsideTransactionRunner() = runTest {
+        var transactionCount = 0
+        val txRepository = MedicationRepository(medicationDao, stockLogDao) { block ->
+            transactionCount++
+            block()
+        }
+        coEvery { medicationDao.getById(1L) } returns sampleMedication
+
+        txRepository.addStock(1L, 14.0, "采购")
+
+        assertEquals(1, transactionCount)
+        coVerify { medicationDao.updateStockAndStartDate(1L, 42.0, any()) }
+        coVerify { stockLogDao.insert(any()) }
+    }
+
+    @Test
+    fun addStock_nonPositiveQuantity_throwsAndDoesNothing() = runTest {
+        val result = runCatching { repository.addStock(1L, 0.0) }
+
+        assertTrue(result.isFailure)
+        coVerify(exactly = 0) { medicationDao.getById(any()) }
+        coVerify(exactly = 0) { medicationDao.updateStockAndStartDate(any(), any(), any()) }
+        coVerify(exactly = 0) { stockLogDao.insert(any()) }
+    }
+
+    @Test
+    fun addStock_nonFiniteQuantity_throwsAndDoesNothing() = runTest {
+        val result = runCatching { repository.addStock(1L, Double.POSITIVE_INFINITY) }
+
+        assertTrue(result.isFailure)
+        coVerify(exactly = 0) { medicationDao.getById(any()) }
+        coVerify(exactly = 0) { medicationDao.updateStockAndStartDate(any(), any(), any()) }
         coVerify(exactly = 0) { stockLogDao.insert(any()) }
     }
 
@@ -168,8 +257,8 @@ class MedicationRepositoryTest {
 
         repository.reduceStock(1L, 5.0, "提前消耗")
 
-        // 验证库存更新: 28 - 5 = 23
-        coVerify { medicationDao.updateStock(1L, 23.0) }
+        // 验证库存更新: 28 - 5 = 23；消耗不改变原 startDate
+        coVerify { medicationDao.updateStockAndStartDate(1L, 23.0, sampleMedication.startDate) }
 
         // 验证日志记录（数量为负数，类型为 ADJUSTMENT）
         coVerify {
@@ -189,7 +278,7 @@ class MedicationRepositoryTest {
         // 消耗量超过库存: 28 - 100 = -72 → coerceAtLeast(0.0) → 0
         repository.reduceStock(1L, 100.0)
 
-        coVerify { medicationDao.updateStock(1L, 0.0) }
+        coVerify { medicationDao.updateStockAndStartDate(1L, 0.0, sampleMedication.startDate) }
     }
 
     @Test
@@ -198,8 +287,34 @@ class MedicationRepositoryTest {
 
         repository.reduceStock(999L, 5.0)
 
-        coVerify(exactly = 0) { medicationDao.updateStock(any(), any()) }
+        coVerify(exactly = 0) { medicationDao.updateStockAndStartDate(any(), any(), any()) }
         coVerify(exactly = 0) { stockLogDao.insert(any()) }
+    }
+
+    @Test
+    fun reduceStock_nonPositiveQuantity_throwsAndDoesNothing() = runTest {
+        val result = runCatching { repository.reduceStock(1L, -1.0) }
+
+        assertTrue(result.isFailure)
+        coVerify(exactly = 0) { medicationDao.getById(any()) }
+        coVerify(exactly = 0) { medicationDao.updateStockAndStartDate(any(), any(), any()) }
+        coVerify(exactly = 0) { stockLogDao.insert(any()) }
+    }
+
+    @Test
+    fun reduceStock_runsInsideTransactionRunner() = runTest {
+        var transactionCount = 0
+        val txRepository = MedicationRepository(medicationDao, stockLogDao) { block ->
+            transactionCount++
+            block()
+        }
+        coEvery { medicationDao.getById(1L) } returns sampleMedication
+
+        txRepository.reduceStock(1L, 5.0)
+
+        assertEquals(1, transactionCount)
+        coVerify { medicationDao.updateStockAndStartDate(1L, 23.0, sampleMedication.startDate) }
+        coVerify { stockLogDao.insert(any()) }
     }
 
     // ============================================================

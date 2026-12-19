@@ -17,9 +17,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.handy.medialert.R
 import com.handy.medialert.data.entity.Medication
+import com.handy.medialert.ui.components.AddStockDialog
 import com.handy.medialert.ui.components.EmptyState
 import com.handy.medialert.ui.components.MedicationCard
-import com.handy.medialert.ui.components.StockInputDialog
+import com.handy.medialert.ui.components.ReduceStockDialog
 import com.handy.medialert.viewmodel.MedicationViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -117,12 +118,11 @@ fun MedicationListScreen(
 
     if (showAddStockDialog) {
         selectedMedication?.let { med ->
-            StockInputDialog(
+            AddStockDialog(
                 title = stringResource(R.string.stock_label),
                 medication = med,
-                isAddition = true,
-                onConfirm = { quantity, reason ->
-                    viewModel.addStock(med.id, quantity, reason)
+                onConfirm = { quantity, reason, strategy ->
+                    viewModel.addStock(med.id, quantity, reason, strategy)
                     showAddStockDialog = false
                     selectedMedication = null
                 },
@@ -136,10 +136,9 @@ fun MedicationListScreen(
 
     if (showReduceStockDialog) {
         selectedMedication?.let { med ->
-            StockInputDialog(
+            ReduceStockDialog(
                 title = stringResource(R.string.advance_consume),
                 medication = med,
-                isAddition = false,
                 onConfirm = { quantity, reason ->
                     viewModel.reduceStock(med.id, quantity, reason)
                     showReduceStockDialog = false

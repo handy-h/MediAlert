@@ -294,6 +294,147 @@ class MedicationTest {
         assertTrue("days=$days 应为正常状态", days > 4)
     }
 
+    @Test
+    fun defaultRestockStrategy_whenDepleted_returnsResetFromRestockDate() {
+        val today = LocalDate.now()
+        val depleted = createMedication(
+            currentStock = 1.0,
+            frequencyType = FrequencyType.EVERY_X_DAYS,
+            frequencyValue = 1,
+            dailyDosage = 1.0,
+            startDate = today.minusDays(100)
+        )
+        // 原耗尽日已过 -> daysUntilDepletion() == 0
+        assertEquals(0, depleted.daysUntilDepletion())
+        assertEquals(RestockStrategy.RESET_FROM_RESTOCK_DATE, depleted.defaultRestockStrategy())
+    }
+
+    @Test
+    fun defaultRestockStrategy_whenZeroStock_returnsResetFromRestockDate() {
+        val today = LocalDate.now()
+        val zeroStock = createMedication(
+            currentStock = 0.0,
+            startDate = today
+        )
+        assertEquals(RestockStrategy.RESET_FROM_RESTOCK_DATE, zeroStock.defaultRestockStrategy())
+    }
+
+    @Test
+    fun defaultRestockStrategy_whenNotDepleted_returnsKeepOriginalStart() {
+        val today = LocalDate.now()
+        val active = createMedication(
+            currentStock = 10.0,
+            frequencyType = FrequencyType.EVERY_X_DAYS,
+            frequencyValue = 1,
+            dailyDosage = 1.0,
+            startDate = today
+        )
+        assertEquals(10, active.daysUntilDepletion())
+        assertEquals(RestockStrategy.KEEP_ORIGINAL_START, active.defaultRestockStrategy())
+    }
+
+    // ============================================================
+    // 补货后的耗尽日期计算（二选一策略）
+    // ============================================================
+
+    @Test
+    fun restocked_resetFromRestockDate_recalculatesFromRestockDate() {
+        val restockDate = LocalDate.now()
+        // 长时间未打开：起点在 100 天前，剩余 10 片，每天 1 片 -> 原耗尽日已过 90 天
+        val stale = createMedication(
+            currentStock = 10.0,
+            frequencyType = FrequencyType.EVERY_X_DAYS,
+            frequencyValue = 1,
+            dailyDosage = 1.0,
+            startDate = restockDate.minusDays(100)
+        )
+        assertEquals(0, stale.daysUntilDepletion())
+
+        val restocked = stale.restocked(
+            quantity = 30.0,
+            strategy = RestockStrategy.RESET_FROM_RESTOCK_DATE,
+            restockDate = restockDate
+        )
+
+        // 当前库存 = 10 + 30 = 40；起点重置为补充日 -> 耗尽日 = 补充日 + 40
+        assertEquals(40.0, restocked.currentStock, 0.001)
+        assertEquals(restockDate, restocked.startDate)
+        assertEquals(restockDate.plusDays(40), restocked.depletionDate())
+        assertEquals(40, restocked.daysUntilDepletion())
+    }
+
+    @Test
+    fun restocked_keepOriginalStart_continuesFromOriginalAnchor() {
+        val restockDate = LocalDate.now()
+        val oldStart = restockDate.minusDays(100)
+        val stale = createMedication(
+            currentStock = 10.0,
+            frequencyType = FrequencyType.EVERY_X_DAYS,
+            frequencyValue = 1,
+            dailyDosage = 1.0,
+            startDate = oldStart
+        )
+
+        val restocked = stale.restocked(
+            quantity = 30.0,
+            strategy = RestockStrategy.KEEP_ORIGINAL_START,
+            restockDate = restockDate
+        )
+
+        // 当前库存 = 40；起点沿用原 startDate -> 耗尽日 = 原起点 + 40（仍早于今天）
+        assertEquals(40.0, restocked.currentStock, 0.001)
+        assertEquals(oldStart, restocked.startDate)
+        assertEquals(oldStart.plusDays(40), restocked.depletionDate())
+        assertEquals(0, restocked.daysUntilDepletion())
+    }
+
+    @Test
+    fun restocked_keepOriginalStart_withNullStartDate_keepsCreatedAtAnchor() {
+        val createdAtDate = LocalDate.of(2026, 5, 1)
+        val createdAt = createdAtDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val stale = createMedication(
+            currentStock = 10.0,
+            frequencyType = FrequencyType.EVERY_X_DAYS,
+            frequencyValue = 1,
+            dailyDosage = 1.0,
+            startDate = null,
+            createdAt = createdAt
+        )
+
+        val restocked = stale.restocked(
+            quantity = 5.0,
+            strategy = RestockStrategy.KEEP_ORIGINAL_START,
+            restockDate = LocalDate.of(2026, 12, 18)
+        )
+
+        assertNull(restocked.startDate)
+        assertEquals(15.0, restocked.currentStock, 0.001)
+        assertEquals(createdAtDate.plusDays(15), restocked.depletionDate())
+    }
+
+    @Test
+    fun restocked_resetFromRestockDate_withNullStartDate_overridesCreatedAtAnchor() {
+        val createdAt = Instant.parse("2026-05-01T00:00:00Z").toEpochMilli()
+        val stale = createMedication(
+            currentStock = 0.0,
+            frequencyType = FrequencyType.EVERY_X_DAYS,
+            frequencyValue = 1,
+            dailyDosage = 1.0,
+            startDate = null,
+            createdAt = createdAt
+        )
+        val restockDate = LocalDate.of(2026, 12, 18)
+
+        val restocked = stale.restocked(
+            quantity = 7.0,
+            strategy = RestockStrategy.RESET_FROM_RESTOCK_DATE,
+            restockDate = restockDate
+        )
+
+        assertEquals(restockDate, restocked.startDate)
+        assertEquals(restockDate.plusDays(7), restocked.depletionDate())
+    }
+
     private fun createMedication(
         id: Long = 1L,
         genericName: String = "测试药品",

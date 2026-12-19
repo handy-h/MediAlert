@@ -41,6 +41,39 @@ data class Medication(
         return effectiveStart.plusDays(daysLeft.toLong())
     }
 
+    /**
+     * 补货弹窗的默认策略：
+     * - 已耗尽：默认从补充日重新计算（解决补货后仍显示已耗尽的问题）；
+     * - 未耗尽：默认沿用原消耗起点（与原有行为一致，避免把已消耗的天数重复计入）。
+     */
+    fun defaultRestockStrategy(): RestockStrategy =
+        if (daysUntilDepletion() <= 0) {
+            RestockStrategy.RESET_FROM_RESTOCK_DATE
+        } else {
+            RestockStrategy.KEEP_ORIGINAL_START
+        }
+
+    /**
+     * 补充库存后的新药品状态。
+     * 当前库存统一为「剩余库存 + 补充库存」，消耗起点按 [strategy] 决定：
+     * - [RestockStrategy.RESET_FROM_RESTOCK_DATE]：将 startDate 重置为补充日；
+     * - [RestockStrategy.KEEP_ORIGINAL_START]：保留原 startDate（为空则沿用 createdAt 起点）。
+     */
+    fun restocked(
+        quantity: Double,
+        strategy: RestockStrategy,
+        restockDate: LocalDate = LocalDate.now()
+    ): Medication {
+        val newStartDate = when (strategy) {
+            RestockStrategy.RESET_FROM_RESTOCK_DATE -> restockDate
+            RestockStrategy.KEEP_ORIGINAL_START -> startDate
+        }
+        return copy(
+            currentStock = currentStock + quantity,
+            startDate = newStartDate
+        )
+    }
+
     fun daysUntilDepletion(): Int {
         return java.time.temporal.ChronoUnit.DAYS.between(
             LocalDate.now(),

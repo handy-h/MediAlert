@@ -4,6 +4,7 @@ import android.app.Application
 import com.handy.medialert.MediAlertApplication
 import com.handy.medialert.TestMedications
 import com.handy.medialert.data.entity.FrequencyType
+import com.handy.medialert.data.entity.RestockStrategy
 import com.handy.medialert.repository.MedicationRepository
 import com.handy.medialert.reminder.ReminderManager
 import io.mockk.every
@@ -85,7 +86,18 @@ class MedicationViewModelTest {
 
         viewModel.addStock(2L, 5.0, null)
 
-        coVerify { mockRepo.addStock(2L, 5.0, null) }
+        coVerify { mockRepo.addStock(2L, 5.0, null, RestockStrategy.RESET_FROM_RESTOCK_DATE, any()) }
+        coVerify { mockReminder.registerReminders(med, any()) }
+    }
+
+    @Test
+    fun `addStock 透传指定的耗尽日期计算策略`() {
+        val med = TestMedications.sample(id = 2L)
+        coEvery { mockRepo.getMedicationById(2L) } returns med
+
+        viewModel.addStock(2L, 5.0, "采购", RestockStrategy.KEEP_ORIGINAL_START)
+
+        coVerify { mockRepo.addStock(2L, 5.0, "采购", RestockStrategy.KEEP_ORIGINAL_START, any()) }
         coVerify { mockReminder.registerReminders(med, any()) }
     }
 

@@ -8,6 +8,7 @@ import com.handy.medialert.R
 import com.handy.medialert.MediAlertApplication
 import com.handy.medialert.data.entity.FrequencyType
 import com.handy.medialert.data.entity.Medication
+import com.handy.medialert.data.entity.RestockStrategy
 import com.handy.medialert.csv.CsvDataParser
 import com.handy.medialert.reminder.ReminderManager
 import kotlinx.coroutines.CoroutineDispatcher
@@ -169,13 +170,19 @@ class MedicationViewModel @JvmOverloads constructor(
 
     /**
      * 增加库存
+     * @param strategy 耗尽日期计算策略，默认从补充日重新计算（RESET_FROM_RESTOCK_DATE）
      */
-    fun addStock(medicationId: Long, quantity: Double, reason: String?) {
+    fun addStock(
+        medicationId: Long,
+        quantity: Double,
+        reason: String?,
+        strategy: RestockStrategy = RestockStrategy.RESET_FROM_RESTOCK_DATE
+    ) {
         viewModelScope.launch(ioDispatcher + exceptionHandler) {
             try {
-                repository.addStock(medicationId, quantity, reason)
+                repository.addStock(medicationId, quantity, reason, strategy)
                 val medication = repository.getMedicationById(medicationId) ?: return@launch
-                // 重新注册提醒（库存变化可能影响耗尽日期）
+                // 重新注册提醒（库存/消耗起点变化会影响耗尽日期）
                 reminderManager.registerReminders(medication, getSavedCalendarId())
             } catch (e: Exception) {
                 Log.e("MediAlert", "addStock failed", e)

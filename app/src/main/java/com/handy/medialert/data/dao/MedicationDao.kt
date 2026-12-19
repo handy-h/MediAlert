@@ -3,6 +3,7 @@ package com.handy.medialert.data.dao
 import androidx.room.*
 import com.handy.medialert.data.entity.Medication
 import kotlinx.coroutines.flow.Flow
+import java.time.LocalDate
 
 @Dao
 interface MedicationDao {
@@ -30,8 +31,9 @@ interface MedicationDao {
     @Delete
     suspend fun delete(medication: Medication)
 
-    @Query("UPDATE medications SET currentStock = :stock WHERE id = :id")
-    suspend fun updateStock(id: Long, stock: Double)
+    /** 更新库存与耗尽日期计算起点（startDate）；补货/消耗统一通过该方法原子更新两字段 */
+    @Query("UPDATE medications SET currentStock = :stock, startDate = :startDate WHERE id = :id")
+    suspend fun updateStockAndStartDate(id: Long, stock: Double, startDate: LocalDate?)
 
     @Query("UPDATE medications SET isActive = :active WHERE id = :id")
     suspend fun setActive(id: Long, active: Boolean)

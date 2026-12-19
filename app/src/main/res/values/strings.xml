@@ -113,6 +113,13 @@
     <string name="confirm_button">确认</string>
     <string name="reason_optional">原因（可选）</string>
     <string name="current_stock_display">当前：%s</string>
+    <string name="restock_strategy_title">耗尽日期计算起点</string>
+    <string name="restock_strategy_reset_title">从补充日重新计算</string>
+    <string name="restock_strategy_reset_desc">以补充当天为新起点，按「剩余库存+补充库存」重新计算耗尽日期</string>
+    <string name="restock_strategy_keep_title">沿用原消耗起点继续计算</string>
+    <string name="restock_strategy_keep_desc">保留原耗尽日期的计算起点，按「剩余库存+补充库存」继续推算（原耗尽日已过则仍为已耗尽）</string>
+    <string name="restock_preview_depletion">补充后预计耗尽：%s</string>
+    <string name="error_invalid_amount">请输入大于 0 的有效数量</string>
 
     <!-- 已停用药品 -->
     <string name="inactive_title">已停用药品</string>

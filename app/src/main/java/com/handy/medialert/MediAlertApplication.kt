@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import androidx.room.withTransaction
 import com.handy.medialert.data.database.AppDatabase
 import com.handy.medialert.repository.MedicationRepository
 
@@ -13,7 +14,9 @@ class MediAlertApplication : Application() {
         MedicationRepository(
             database.medicationDao(),
             database.stockLogDao()
-        )
+        ) { block ->
+            database.withTransaction { block() }
+        }
     }
 
     override fun onCreate() {

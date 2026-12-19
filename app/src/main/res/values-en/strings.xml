@@ -109,6 +109,13 @@
     <string name="confirm_button">Confirm</string>
     <string name="reason_optional">Reason (optional)</string>
     <string name="current_stock_display">Current: %s</string>
+    <string name="restock_strategy_title">Depletion date starting point</string>
+    <string name="restock_strategy_reset_title">Recalculate from restock date</string>
+    <string name="restock_strategy_reset_desc">Use today as the new start and recalculate with remaining stock + added stock</string>
+    <string name="restock_strategy_keep_title">Continue from original consumption start</string>
+    <string name="restock_strategy_keep_desc">Keep the original depletion baseline and continue with remaining stock + added stock (still depleted if the original date has passed)</string>
+    <string name="restock_preview_depletion">Estimated depletion after restock: %s</string>
+    <string name="error_invalid_amount">Enter a valid quantity greater than 0</string>
 
     <!-- Inactive Medications -->
     <string name="inactive_title">Inactive Medications</string>

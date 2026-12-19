@@ -118,13 +118,30 @@ class MedicationDaoTest {
     }
 
     @Test
-    fun updateStock_changesStockValue() = runTest {
-        val id = medicationDao.insert(createSampleMedication(currentStock = 28.0))
+    fun updateStockAndStartDate_updatesBothFields() = runTest {
+        val id = medicationDao.insert(
+            createSampleMedication(currentStock = 5.0, startDate = LocalDate.of(2026, 1, 1))
+        )
+        val newStart = LocalDate.of(2026, 12, 18)
 
-        medicationDao.updateStock(id, 42.0)
+        medicationDao.updateStockAndStartDate(id, 40.0, newStart)
 
         val result = medicationDao.getById(id)
-        assertEquals(42.0, result!!.currentStock, 0.001)
+        assertEquals(40.0, result!!.currentStock, 0.001)
+        assertEquals(newStart, result.startDate)
+    }
+
+    @Test
+    fun updateStockAndStartDate_nullStartDate_clearsStartDate() = runTest {
+        val id = medicationDao.insert(
+            createSampleMedication(currentStock = 5.0, startDate = LocalDate.of(2026, 1, 1))
+        )
+
+        medicationDao.updateStockAndStartDate(id, 10.0, null)
+
+        val result = medicationDao.getById(id)
+        assertEquals(10.0, result!!.currentStock, 0.001)
+        assertNull(result.startDate)
     }
 
     @Test
