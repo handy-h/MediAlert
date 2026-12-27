@@ -1,7 +1,7 @@
 name: Release
 
 # 推送 vX.Y.Z 格式的 tag 后自动运行：
-# 校验版本 -> 单元测试 -> 编译签名 arm64-v8a release APK（及 universal AAB）
+# 校验版本 -> 单元测试 -> 编译签名 arm64-v8a release APK（不生成 AAB，不上 Google Play）
 # -> 验证签名与 ABI -> 创建 GitHub Release 并上传产物。
 # 也可以在 Actions 页面手动触发（workflow_dispatch），会按填写的版本创建 tag 与 Release。
 on:
@@ -130,13 +130,6 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
 
-      - name: Build Release AAB (universal)
-        run: ./gradlew bundleRelease
-        env:
-          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-
       - name: Verify Signature And ABI, Package Artifacts
         run: |
           set -euo pipefail
@@ -150,7 +143,6 @@ jobs:
           mkdir -p dist
           APK_NAME="MediAlert-v${VERSION}-${TARGET_ABI}.apk"
           cp "$APK_SRC" "dist/$APK_NAME"
-          cp app/build/outputs/bundle/release/app-release.aab "dist/MediAlert-v${VERSION}.aab"
 
           BUILD_TOOLS_DIR="$ANDROID_HOME/build-tools/37.0.0"
           if [ ! -x "$BUILD_TOOLS_DIR/apksigner" ]; then
@@ -171,7 +163,7 @@ jobs:
             exit 1
           fi
 
-          (cd dist && sha256sum ./*.apk ./*.aab > checksums.txt)
+          (cd dist && sha256sum ./*.apk > checksums.txt)
           cat dist/checksums.txt
           ls -lh dist/
 
@@ -211,7 +203,6 @@ jobs:
 
           ## Downloads
           - **MediAlert-v${VERSION}-arm64-v8a.apk**: Signed release APK for 64-bit ARM Android devices (arm64-v8a only), direct install
-          - **MediAlert-v${VERSION}.aab**: Universal Android App Bundle for Google Play upload
           - **checksums.txt**: SHA256 checksums
 
           ## Verification
@@ -237,7 +228,6 @@ jobs:
           body_path: release-notes.md
           files: |
             ./dist/*.apk
-            ./dist/*.aab
             ./dist/checksums.txt
           fail_on_unmatched_files: true
           prerelease: ${{ github.event.inputs.prerelease || false }}

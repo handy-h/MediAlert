@@ -104,7 +104,7 @@ Windows 下使用 `gradlew.bat` 替代 `./gradlew`。
 ## 发布（GitHub Actions 自动打包 arm64 APK）
 
 推送 `vX.Y.Z` 格式的 tag 到 GitHub 后，`.github/workflows/release.yml` 会自动：
-校验版本 → 运行单元测试 → 编译签名 **arm64-v8a** release APK（及 universal AAB）→
+校验版本 → 运行单元测试 → 编译签名 **arm64-v8a** release APK（不生成 AAB，不上 Google Play）→
 验证签名与 ABI → 创建 GitHub Release 并上传 `MediAlert-vX.Y.Z-arm64-v8a.apk` 与校验和。
 
 发版步骤：
