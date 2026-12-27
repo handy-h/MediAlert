@@ -127,6 +127,16 @@ dependencies {
     // CSV Export
     implementation("com.opencsv:opencsv:5.12.0")
 
+    // CameraX（扫码预览 / 拍照）
+    implementation("androidx.camera:camera-core:1.7.0")
+    implementation("androidx.camera:camera-camera2:1.7.0")
+    implementation("androidx.camera:camera-lifecycle:1.7.0")
+    implementation("androidx.camera:camera-view:1.7.0")
+
+    // ML Kit 打包模型（离线条码识别 + 中文 OCR，不依赖 Google Play 服务）
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+
     // 鍗曞厓娴嬭瘯渚濊禆 (JVM)
     testImplementation("junit:junit:4.13.2")
     testImplementation("io.mockk:mockk:1.14.11")

@@ -212,6 +212,10 @@
         <item>Tablet</item>
         <item>Capsule</item>
         <item>Vial</item>
+        <item>Sachet</item>
+        <item>Pill</item>
+        <item>Bottle</item>
+        <item>Patch</item>
         <item>mL</item>
         <item>g</item>
         <item>mg</item>
@@ -241,4 +245,26 @@
     <string name="notification_permission_granted">Notification permission is granted</string>
     <string name="notification_permission_not_granted">Notification permission is not granted; refill reminder notifications will not be shown</string>
     <string name="notification_permission_request">Enable</string>
+
+    <!-- Scan entry / photo OCR -->
+    <string name="scan_entry_title">Scan to add</string>
+    <string name="scan_mode_barcode">Scan code</string>
+    <string name="scan_mode_ocr">Photo OCR</string>
+    <string name="scan_entry_button">Scan code</string>
+    <string name="ocr_entry_button">Photo OCR</string>
+    <string name="scan_hint_barcode">Point the camera at the traceability code or product barcode on the box</string>
+    <string name="scan_hint_ocr">Take a photo of the front or side of the box to read the name, specification and package size</string>
+    <string name="scan_code_not_recorded">This package is not recorded yet. Switch to photo OCR or go back and fill in manually; it will be remembered after saving.</string>
+    <string name="scan_code_unusable">Could not read this barcode. Try another code or use photo OCR.</string>
+    <string name="scan_take_photo">Take photo</string>
+    <string name="scan_take_another_side">Photo another side</string>
+    <string name="scan_use_result">Use result</string>
+    <string name="scan_ocr_partial_hint">Some fields were recognized. Photo another side to fill the rest, or use the result now.</string>
+    <string name="scan_ocr_no_result">No medication info recognized. Try another angle, or go back and fill in manually.</string>
+    <string name="scan_processing">Recognizing…</string>
+    <string name="scan_camera_permission_title">Camera permission needed</string>
+    <string name="scan_camera_permission_message">Scanning and photo OCR need the camera. Photos are processed on this device only and are never saved or uploaded. Manual entry still works without permission.</string>
+    <string name="scan_camera_permission_grant">Grant permission</string>
+    <string name="scan_prefill_applied">Prefilled from scan/OCR result. Please verify before saving.</string>
+    <string name="scan_camera_unavailable">Camera unavailable. Please go back and fill in manually.</string>
 </resources>

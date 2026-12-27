@@ -13,6 +13,7 @@ import com.handy.medialert.data.entity.FrequencyType
 import com.handy.medialert.data.entity.Medication
 import com.handy.medialert.data.entity.RestockStrategy
 import com.handy.medialert.reminder.ReminderManager
+import com.handy.medialert.scan.PrefillData
 import com.opencsv.CSVReader
 import com.opencsv.CSVWriter
 import kotlinx.coroutines.CancellationException
@@ -68,6 +69,51 @@ class MedicationViewModel @JvmOverloads constructor(
      */
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    /**
+     * 扫码/OCR 待预填数据：扫码页识别后写入，添加页进入时消费并填充表单。
+     * 只是一次性候选值，最终以用户在表单中确认保存的内容为准。
+     */
+    private val _pendingPrefill = MutableStateFlow<PrefillData?>(null)
+    val pendingPrefill: StateFlow<PrefillData?> = _pendingPrefill.asStateFlow()
+
+    /**
+     * 当前扫到的包装码（规范化 codeKey）。保留到保存成功后写入本地映射，
+     * 或用户放弃时清除。完整追溯码不进入此处，只有前 7 位标识码。
+     */
+    private val _pendingCodeKey = MutableStateFlow<String?>(null)
+    val pendingCodeKey: StateFlow<String?> = _pendingCodeKey.asStateFlow()
+
+    /** 扫码页识别完成：写入预填数据与包装码，添加页随后消费预填 */
+    fun setPendingPrefill(data: PrefillData, codeKey: String?) {
+        _pendingPrefill.value = data
+        if (codeKey != null) {
+            _pendingCodeKey.value = codeKey
+        }
+    }
+
+    /** 仅记录扫到的包装码（未命中映射时），保存后绑定模板 */
+    fun setPendingCodeKey(codeKey: String?) {
+        _pendingCodeKey.value = codeKey
+    }
+
+    /**
+     * 消费预填数据：返回并清空，避免旋转/重进页面重复填充覆盖用户修改。
+     * codeKey 保留到保存成功或 [clearPendingCodeKey]。
+     */
+    fun consumePendingPrefill(): PrefillData? {
+        val data = _pendingPrefill.value
+        _pendingPrefill.value = null
+        return data
+    }
+
+    fun clearPendingCodeKey() {
+        _pendingCodeKey.value = null
+    }
+
+    /** 按包装码查本地映射模板，未记录返回 null。供扫码页在协程中调用。 */
+    suspend fun findRememberedPackage(codeKey: String): PrefillData? =
+        withContext(ioDispatcher) { repository.findPackageCode(codeKey) }
 
     private fun tryBeginBusy(): Boolean = _isBusy.compareAndSet(false, true)
 
@@ -151,6 +197,10 @@ class MedicationViewModel @JvmOverloads constructor(
         dailyDosage: Double,
         startDate: LocalDate?
     ) {
+        // 同步捕获待绑定的包装码并立即清空，防止保存异步执行期间
+        // 用户又扫了别的包装或放弃添加，导致模板串绑到错误的码上
+        val codeKeyToRemember = _pendingCodeKey.value
+        _pendingCodeKey.value = null
         launchWrite("addMedication") {
             val medication = Medication(
                 genericName = genericName,
@@ -167,6 +217,18 @@ class MedicationViewModel @JvmOverloads constructor(
             )
             val id = repository.addMedication(medication)
             val savedMedication = repository.getMedicationById(id) ?: return@launchWrite
+
+            // 扫码录入时把确认后的模板与包装码绑定，下次扫同类包装直接预填。
+            // 绑定失败不影响药品已保存的事实，只记日志。
+            codeKeyToRemember?.let { codeKey ->
+                try {
+                    repository.rememberPackageCode(codeKey, savedMedication)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("MediAlert", "rememberPackageCode failed", e)
+                }
+            }
 
             // 注册提醒（传入已保存的日历ID）
             reminderManager.registerReminders(savedMedication, getSavedCalendarId())

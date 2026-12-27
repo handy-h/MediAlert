@@ -216,6 +216,10 @@
         <item>片</item>
         <item>粒</item>
         <item>支</item>
+        <item>袋</item>
+        <item>丸</item>
+        <item>瓶</item>
+        <item>贴</item>
         <item>ml</item>
         <item>g</item>
         <item>mg</item>
@@ -245,4 +249,26 @@
     <string name="notification_permission_granted">通知权限已开启</string>
     <string name="notification_permission_not_granted">通知权限未开启，补药提醒通知将无法显示</string>
     <string name="notification_permission_request">去开启</string>
+
+    <!-- 扫码录入 / 拍照识别 -->
+    <string name="scan_entry_title">扫码录入</string>
+    <string name="scan_mode_barcode">扫码</string>
+    <string name="scan_mode_ocr">拍照识别</string>
+    <string name="scan_entry_button">扫码录入</string>
+    <string name="ocr_entry_button">拍照识别</string>
+    <string name="scan_hint_barcode">将药盒上的追溯码或商品条码对准取景框</string>
+    <string name="scan_hint_ocr">拍下药盒正面或侧面，识别通用名、规格和包装数量</string>
+    <string name="scan_code_not_recorded">该包装尚未记录。可切换到拍照识别提取信息，或返回手动填写；保存后将自动记住这个包装。</string>
+    <string name="scan_code_unusable">无法识别该条码，请换一个码或改用拍照识别</string>
+    <string name="scan_take_photo">拍照识别</string>
+    <string name="scan_take_another_side">再拍一面</string>
+    <string name="scan_use_result">使用识别结果</string>
+    <string name="scan_ocr_partial_hint">已识别部分信息，可再拍一面补齐，或直接使用结果</string>
+    <string name="scan_ocr_no_result">未识别到药品信息，请换个角度重拍，或返回手动填写</string>
+    <string name="scan_processing">识别中…</string>
+    <string name="scan_camera_permission_title">需要相机权限</string>
+    <string name="scan_camera_permission_message">扫码和拍照识别需要使用相机。照片仅在本机识别，不会保存或上传。拒绝权限不影响手动录入。</string>
+    <string name="scan_camera_permission_grant">授予权限</string>
+    <string name="scan_prefill_applied">已根据扫码/识别结果预填，请核对后再保存</string>
+    <string name="scan_camera_unavailable">相机不可用，请返回手动填写</string>
 </resources>

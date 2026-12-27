@@ -27,6 +27,7 @@ import java.time.ZoneOffset
 @Composable
 fun AddMedicationScreen(
     onNavigateBack: () -> Unit,
+    onScanEntry: (String) -> Unit = {},
     viewModel: MedicationViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -66,12 +67,33 @@ fun AddMedicationScreen(
     var packageUnitExpanded by rememberSaveable { mutableStateOf(false) }
     var dosageFormExpanded by rememberSaveable { mutableStateOf(false) }
 
+    // 扫码/OCR 预填：从扫码页返回时消费一次，只填充识别到的非空字段，
+    // 不覆盖用户已手动填写的内容之外的字段；最终以用户核对后的值为准。
+    var prefillApplied by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val prefill = viewModel.consumePendingPrefill() ?: return@LaunchedEffect
+        prefill.genericName?.let { genericName = it }
+        prefill.brandName?.let { brandName = it }
+        prefill.specification?.let { specification = it }
+        prefill.packageUnit?.let { packageUnit = it }
+        prefill.dosageForm?.let { dosageForm = it }
+        prefill.packageSize?.let { size ->
+            packageSize = com.handy.medialert.data.entity.Medication.formatNumber(size)
+            packageSizeError = false
+        }
+        prefillApplied = true
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.add_medication)) },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
+                    IconButton(onClick = {
+                        // 放弃添加：清除待绑定包装码，避免误绑到下一盒手动添加的药
+                        viewModel.clearPendingCodeKey()
+                        onNavigateBack()
+                    }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 }
@@ -85,6 +107,34 @@ fun AddMedicationScreen(
                 .padding(horizontal = 16.dp)
                 .verticalScroll(rememberScrollState())
         ) {
+            // ===== 扫码 / 拍照识别入口 =====
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onScanEntry("scan") },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(stringResource(R.string.scan_entry_button))
+                }
+                OutlinedButton(
+                    onClick = { onScanEntry("ocr") },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(stringResource(R.string.ocr_entry_button))
+                }
+            }
+            if (prefillApplied) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    stringResource(R.string.scan_prefill_applied),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+
             // ===== 药品名称 =====
             OutlinedTextField(
                 value = genericName,

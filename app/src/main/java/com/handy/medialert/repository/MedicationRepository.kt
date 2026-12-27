@@ -1,20 +1,25 @@
 package com.handy.medialert.repository
 
 import com.handy.medialert.data.dao.MedicationDao
+import com.handy.medialert.data.dao.PackageCodeDao
 import com.handy.medialert.data.dao.StockLogDao
 import com.handy.medialert.data.entity.Medication
+import com.handy.medialert.data.entity.PackageCode
 import com.handy.medialert.data.entity.RestockStrategy
 import com.handy.medialert.data.entity.StockLog
 import com.handy.medialert.data.entity.StockLogType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
+import com.handy.medialert.scan.PrefillData
 import java.time.LocalDate
 import kotlin.math.min
 
 class MedicationRepository(
     private val medicationDao: MedicationDao,
     private val stockLogDao: StockLogDao,
+    /** 包装码映射 DAO；可选参数，单测不传时扫码记忆功能自动禁用 */
+    private val packageCodeDao: PackageCodeDao? = null,
     /** 事务执行器；生产环境注入 Room.withTransaction，单测默认直接执行 */
     private val transactionRunner: suspend (suspend () -> Unit) -> Unit = { block -> block() }
 ) {
@@ -146,5 +151,42 @@ class MedicationRepository(
 
     suspend fun setMedicationActive(medicationId: Long, active: Boolean) {
         medicationDao.setActive(medicationId, active)
+    }
+
+    // ===== 扫码本地记忆：包装码 → 药品模板映射 =====
+
+    /** 按规范化包装码查已记录模板，未记录或功能禁用时返回 null */
+    suspend fun findPackageCode(codeKey: String): PrefillData? {
+        val dao = packageCodeDao ?: return null
+        val saved = dao.getByKey(codeKey) ?: return null
+        return PrefillData(
+            genericName = saved.genericName,
+            brandName = saved.brandName,
+            specification = saved.specification,
+            packageUnit = saved.packageUnit,
+            dosageForm = saved.dosageForm,
+            packageSize = saved.packageSize
+        )
+    }
+
+    /**
+     * 把用户确认保存的药品模板与包装码绑定，下次扫同类包装直接预填。
+     * 只存模板字段；codeKey 已由 PackageCodeParser 规范化，
+     * 追溯码只含前 7 位药品标识码，完整码不落库。
+     */
+    suspend fun rememberPackageCode(codeKey: String, medication: Medication) {
+        val dao = packageCodeDao ?: return
+        dao.upsert(
+            PackageCode(
+                codeKey = codeKey,
+                genericName = medication.genericName,
+                brandName = medication.brandName,
+                specification = medication.specification,
+                packageUnit = medication.packageUnit,
+                dosageForm = medication.dosageForm,
+                packageSize = medication.packageSize,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
     }
 }

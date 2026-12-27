@@ -7,20 +7,23 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import com.handy.medialert.data.dao.MedicationDao
+import com.handy.medialert.data.dao.PackageCodeDao
 import com.handy.medialert.data.dao.StockLogDao
 import com.handy.medialert.data.entity.Medication
+import com.handy.medialert.data.entity.PackageCode
 import com.handy.medialert.data.entity.StockLog
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
 @Database(
-    entities = [Medication::class, StockLog::class],
-    version = 3,
+    entities = [Medication::class, StockLog::class, PackageCode::class],
+    version = 4,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun medicationDao(): MedicationDao
+    abstract fun packageCodeDao(): PackageCodeDao
     abstract fun stockLogDao(): StockLogDao
 
     companion object {
@@ -34,7 +37,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "medialert_database"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     // 不使用 fallbackToDestructiveMigration：缺迁移路径时宁可报错，
                     // 也不能静默删表清空全部药品。仅降级安装时允许破坏性重建。
                     .fallbackToDestructiveMigrationOnDowngrade(true)
@@ -110,4 +113,22 @@ class Converters {
     fun toLocalDate(dateString: String?): LocalDate? {
         return dateString?.let { LocalDate.parse(it, formatter) }
     }
+}
+
+val MIGRATION_3_4 = androidx.room.migration.Migration(3, 4) { database ->
+    // v4: 新增 package_codes 表，保存包装码 → 药品模板的本地映射（扫码记忆）。
+    // 只建新表，不动现有表；列顺序与 PackageCode Entity 字段声明一致。
+    // 注意：追溯码只存前 7 位药品标识码，完整 20 位不落库。
+    database.execSQL("""
+        CREATE TABLE IF NOT EXISTS package_codes (
+            codeKey TEXT NOT NULL PRIMARY KEY,
+            genericName TEXT NOT NULL,
+            brandName TEXT,
+            specification TEXT,
+            packageUnit TEXT NOT NULL,
+            dosageForm TEXT NOT NULL,
+            packageSize REAL NOT NULL,
+            updatedAt INTEGER NOT NULL
+        )
+    """)
 }

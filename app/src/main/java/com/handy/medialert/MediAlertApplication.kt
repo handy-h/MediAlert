@@ -14,7 +14,8 @@ class MediAlertApplication : Application() {
     val repository by lazy {
         MedicationRepository(
             database.medicationDao(),
-            database.stockLogDao()
+            database.stockLogDao(),
+            database.packageCodeDao()
         ) { block ->
             database.withTransaction { block() }
         }
