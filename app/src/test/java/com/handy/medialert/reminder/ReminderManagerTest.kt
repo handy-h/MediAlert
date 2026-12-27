@@ -48,16 +48,37 @@ class ReminderManagerTest {
     }
 
     @Test
-    fun `registerReminders 已耗尽药品取消旧提醒且不注册新提醒`() = runTest {
+    fun `registerReminders 已耗尽活跃药品仍调度0day闹钟且不建日历事件`() = runTest {
         val (manager, _, _, alarmScheduler, calendarManager) = buildManager()
-        // currentStock = 0 -> 耗尽日期为今天 -> daysUntilDepletion <= 0
-        val med = TestMedications.sample(id = 12L, currentStock = 0.0)
+        // 库存 5、起点 5 天前 -> 今天耗尽 -> daysUntilDepletion <= 0
+        // 分级提醒下已耗尽仍要发耗尽当天紧急通知，日历事件则不再新建
+        val med = TestMedications.sample(
+            id = 12L, currentStock = 5.0,
+            startDate = java.time.LocalDate.now().minusDays(5)
+        )
 
         manager.registerReminders(med)
 
-        coVerify { alarmScheduler.cancelAlarm(12L) }
-        coVerify(exactly = 0) { alarmScheduler.scheduleAlarm(any()) }
+        coVerify { alarmScheduler.scheduleAlarm(med) }
         coVerify(exactly = 0) { calendarManager.addMedicationAlert(any(), any(), any()) }
+    }
+
+    @Test
+    fun `registerReminders 已耗尽药品删除旧日历事件并清除事件Id`() = runTest {
+        val (manager, _, repo, alarmScheduler, calendarManager) = buildManager()
+        val med = TestMedications.sample(
+            id = 14L, currentStock = 5.0,
+            startDate = java.time.LocalDate.now().minusDays(5),
+            calendarEventId = 456L
+        )
+        coEvery { calendarManager.deleteEvent(456L) } returns true
+
+        val result = manager.registerReminders(med, 10L)
+
+        coVerify { calendarManager.deleteEvent(456L) }
+        coVerify { repo.updateCalendarEventId(14L, null) }
+        coVerify { alarmScheduler.scheduleAlarm(med) }
+        assertEquals(null, result.calendarEventId)
     }
 
     @Test
@@ -84,6 +105,47 @@ class ReminderManagerTest {
         coVerify { repo.updateCalendarEventId(13L, 999L) }
         coVerify(exactly = 0) { repo.updateMedication(any()) }
         assertEquals(999L, result.calendarEventId)
+    }
+
+    @Test
+    fun `refreshAllReminders 按id重新查库用最新状态注册而非旧快照`() = runTest {
+        val (manager, _, repo, alarmScheduler, _) = buildManager()
+        val stale = TestMedications.sample(id = 21L, currentStock = 3.0)
+        val latest = TestMedications.sample(id = 21L, currentStock = 60.0)
+        coEvery { repo.getMedicationById(21L) } returns latest
+
+        manager.refreshAllReminders(listOf(stale), null)
+
+        coVerify { alarmScheduler.scheduleAlarm(latest) }
+        coVerify(exactly = 0) { alarmScheduler.scheduleAlarm(stale) }
+    }
+
+    @Test
+    fun `refreshAllReminders 药品已删除时取消残留提醒`() = runTest {
+        val (manager, _, repo, alarmScheduler, calendarManager) = buildManager()
+        val stale = TestMedications.sample(id = 22L, calendarEventId = 789L)
+        coEvery { repo.getMedicationById(22L) } returns null
+        coEvery { calendarManager.deleteEvent(789L) } returns true
+
+        manager.refreshAllReminders(listOf(stale), null)
+
+        coVerify { alarmScheduler.cancelAlarm(22L) }
+        coVerify { calendarManager.deleteEvent(789L) }
+        coVerify(exactly = 0) { alarmScheduler.scheduleAlarm(any()) }
+    }
+
+    @Test
+    fun `reconcileAlarms 按id重新查库用最新状态调度`() = runTest {
+        val (manager, _, repo, alarmScheduler, _) = buildManager()
+        val stale = TestMedications.sample(id = 23L, currentStock = 3.0)
+        val latest = TestMedications.sample(id = 23L, currentStock = 60.0, isActive = false)
+        coEvery { repo.getMedicationById(23L) } returns latest
+
+        manager.reconcileAlarms(listOf(stale))
+
+        // 最新状态为停用：scheduleAlarm 内部取消全部阶段，不应按旧快照调度
+        coVerify { alarmScheduler.scheduleAlarm(latest) }
+        coVerify(exactly = 0) { alarmScheduler.scheduleAlarm(stale) }
     }
 
     @Test

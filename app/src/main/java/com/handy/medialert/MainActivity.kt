@@ -35,6 +35,7 @@ import com.handy.medialert.ui.screens.EditMedicationScreen
 import com.handy.medialert.ui.screens.InactiveMedicationsScreen
 import com.handy.medialert.ui.screens.MedicationListScreen
 import com.handy.medialert.ui.screens.MergedAlertScreen
+import com.handy.medialert.ui.screens.ScanEntryScreen
 import com.handy.medialert.ui.screens.SettingsScreen
 import com.handy.medialert.ui.theme.MediAlertTheme
 import com.handy.medialert.viewmodel.MedicationViewModel
@@ -126,6 +127,16 @@ fun MediAlertApp() {
         }
         composable("add") {
             AddMedicationScreen(
+                onNavigateBack = { navController.popBackStack() },
+                onScanEntry = { mode ->
+                    navController.navigate("scan/$mode") { launchSingleTop = true }
+                },
+                viewModel = viewModel
+            )
+        }
+        composable("scan/{mode}") { backStackEntry ->
+            ScanEntryScreen(
+                initialMode = backStackEntry.arguments?.getString("mode") ?: "scan",
                 onNavigateBack = { navController.popBackStack() },
                 viewModel = viewModel
             )

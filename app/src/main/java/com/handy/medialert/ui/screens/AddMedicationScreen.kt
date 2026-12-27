@@ -1,5 +1,6 @@
 package com.handy.medialert.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -27,6 +28,7 @@ import java.time.ZoneOffset
 @Composable
 fun AddMedicationScreen(
     onNavigateBack: () -> Unit,
+    onScanEntry: (String) -> Unit = {},
     viewModel: MedicationViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -65,13 +67,47 @@ fun AddMedicationScreen(
     val dosageForms = remember { context.resources.getStringArray(R.array.dosage_forms).toList() }
     var packageUnitExpanded by rememberSaveable { mutableStateOf(false) }
     var dosageFormExpanded by rememberSaveable { mutableStateOf(false) }
+    // 下拉框没有「空白」状态，用「用户改过」标志判断预填能否覆盖：
+    // 用户手动选过的值不被扫码/OCR 预填冲掉（哪怕选的正好是默认值）
+    var packageUnitTouched by rememberSaveable { mutableStateOf(false) }
+    var dosageFormTouched by rememberSaveable { mutableStateOf(false) }
+
+    // 系统返回与顶栏返回行为一致：放弃添加时清除待绑定包装码，
+    // 避免误绑到下一盒手动添加的药
+    BackHandler {
+        viewModel.clearPendingCodeKey()
+        onNavigateBack()
+    }
+
+    // 扫码/OCR 预填：从扫码页返回时消费一次，只填空白字段，
+    // 不覆盖用户已手动填写的值；最终以用户核对后的值为准。
+    var prefillApplied by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val prefill = viewModel.consumePendingPrefill() ?: return@LaunchedEffect
+        if (genericName.isBlank()) prefill.genericName?.let { genericName = it }
+        if (brandName.isBlank()) prefill.brandName?.let { brandName = it }
+        if (specification.isBlank()) prefill.specification?.let { specification = it }
+        if (!packageUnitTouched) prefill.packageUnit?.let { packageUnit = it }
+        if (!dosageFormTouched) prefill.dosageForm?.let { dosageForm = it }
+        if (packageSize.isBlank()) {
+            prefill.packageSize?.let { size ->
+                packageSize = com.handy.medialert.data.entity.Medication.formatNumber(size)
+                packageSizeError = false
+            }
+        }
+        prefillApplied = true
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.add_medication)) },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
+                    IconButton(onClick = {
+                        // 放弃添加：清除待绑定包装码，避免误绑到下一盒手动添加的药
+                        viewModel.clearPendingCodeKey()
+                        onNavigateBack()
+                    }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 }
@@ -85,6 +121,34 @@ fun AddMedicationScreen(
                 .padding(horizontal = 16.dp)
                 .verticalScroll(rememberScrollState())
         ) {
+            // ===== 扫码 / 拍照识别入口 =====
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onScanEntry("scan") },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(stringResource(R.string.scan_entry_button))
+                }
+                OutlinedButton(
+                    onClick = { onScanEntry("ocr") },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(stringResource(R.string.ocr_entry_button))
+                }
+            }
+            if (prefillApplied) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    stringResource(R.string.scan_prefill_applied),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+
             // ===== 药品名称 =====
             OutlinedTextField(
                 value = genericName,
@@ -141,6 +205,7 @@ fun AddMedicationScreen(
                                 text = { Text(unit) },
                                 onClick = {
                                     packageUnit = unit
+                                    packageUnitTouched = true
                                     packageUnitExpanded = false
                                 }
                             )
@@ -171,6 +236,7 @@ fun AddMedicationScreen(
                                 text = { Text(form) },
                                 onClick = {
                                     dosageForm = form
+                                    dosageFormTouched = true
                                     dosageFormExpanded = false
                                 }
                             )

@@ -1,20 +1,25 @@
 package com.handy.medialert.repository
 
 import com.handy.medialert.data.dao.MedicationDao
+import com.handy.medialert.data.dao.PackageCodeDao
 import com.handy.medialert.data.dao.StockLogDao
 import com.handy.medialert.data.entity.Medication
+import com.handy.medialert.data.entity.PackageCode
 import com.handy.medialert.data.entity.RestockStrategy
 import com.handy.medialert.data.entity.StockLog
 import com.handy.medialert.data.entity.StockLogType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
+import com.handy.medialert.scan.PrefillData
 import java.time.LocalDate
 import kotlin.math.min
 
 class MedicationRepository(
     private val medicationDao: MedicationDao,
     private val stockLogDao: StockLogDao,
+    /** 包装码映射 DAO；可选参数，单测不传时扫码记忆功能自动禁用 */
+    private val packageCodeDao: PackageCodeDao? = null,
     /** 事务执行器；生产环境注入 Room.withTransaction，单测默认直接执行 */
     private val transactionRunner: suspend (suspend () -> Unit) -> Unit = { block -> block() }
 ) {
@@ -56,16 +61,45 @@ class MedicationRepository(
      */
     suspend fun updateMedication(medication: Medication) {
         validate(medication)
-        val existing = medicationDao.getById(medication.id)
-            ?: throw IllegalArgumentException("药品不存在，无法更新：id=${medication.id}")
-        medicationDao.update(
-            medication.copy(
-                createdAt = existing.createdAt,
-                calendarEventId = existing.calendarEventId,
-                isActive = existing.isActive
+        transactionRunner {
+            val existing = medicationDao.getById(medication.id)
+                ?: throw IllegalArgumentException("药品不存在，无法更新：id=${medication.id}")
+            medicationDao.update(
+                medication.copy(
+                    createdAt = existing.createdAt,
+                    calendarEventId = existing.calendarEventId,
+                    isActive = existing.isActive
+                )
             )
-        )
+            // 模板字段被编辑时，同步更新扫码映射，避免下次扫码预填过期模板
+            if (!existing.hasSameTemplateAs(medication)) {
+                packageCodeDao?.updateTemplateByOldTemplate(
+                    oldGenericName = existing.genericName,
+                    oldBrandName = existing.brandName,
+                    oldSpecification = existing.specification,
+                    oldPackageUnit = existing.packageUnit,
+                    oldDosageForm = existing.dosageForm,
+                    oldPackageSize = existing.packageSize,
+                    newGenericName = medication.genericName,
+                    newBrandName = medication.brandName,
+                    newSpecification = medication.specification,
+                    newPackageUnit = medication.packageUnit,
+                    newDosageForm = medication.dosageForm,
+                    newPackageSize = medication.packageSize,
+                    updatedAt = System.currentTimeMillis()
+                )
+            }
+        }
     }
+
+    /** 两个药品的扫码模板字段（通用名/商品名/规格/包装/剂型/每盒数量）是否一致 */
+    private fun Medication.hasSameTemplateAs(other: Medication): Boolean =
+        genericName == other.genericName &&
+            brandName == other.brandName &&
+            specification == other.specification &&
+            packageUnit == other.packageUnit &&
+            dosageForm == other.dosageForm &&
+            packageSize == other.packageSize
 
     /** 定向更新日历事件 ID（提醒管理专用，不触碰其他字段） */
     suspend fun updateCalendarEventId(id: Long, eventId: Long?) {
@@ -73,7 +107,20 @@ class MedicationRepository(
     }
 
     suspend fun deleteMedication(medication: Medication) {
-        medicationDao.delete(medication)
+        transactionRunner {
+            medicationDao.delete(medication)
+            // 同步删除匹配该模板的扫码映射，避免删药后扫码又预填旧模板。
+            // 注意：若另有一盒同模板药品仍在用，其映射也会被删，
+            // 下次扫码走 OCR/手动重新绑定即可，不影响库存数据。
+            packageCodeDao?.deleteByTemplate(
+                genericName = medication.genericName,
+                brandName = medication.brandName,
+                specification = medication.specification,
+                packageUnit = medication.packageUnit,
+                dosageForm = medication.dosageForm,
+                packageSize = medication.packageSize
+            )
+        }
     }
 
     /**
@@ -146,5 +193,42 @@ class MedicationRepository(
 
     suspend fun setMedicationActive(medicationId: Long, active: Boolean) {
         medicationDao.setActive(medicationId, active)
+    }
+
+    // ===== 扫码本地记忆：包装码 → 药品模板映射 =====
+
+    /** 按规范化包装码查已记录模板，未记录或功能禁用时返回 null */
+    suspend fun findPackageCode(codeKey: String): PrefillData? {
+        val dao = packageCodeDao ?: return null
+        val saved = dao.getByKey(codeKey) ?: return null
+        return PrefillData(
+            genericName = saved.genericName,
+            brandName = saved.brandName,
+            specification = saved.specification,
+            packageUnit = saved.packageUnit,
+            dosageForm = saved.dosageForm,
+            packageSize = saved.packageSize
+        )
+    }
+
+    /**
+     * 把用户确认保存的药品模板与包装码绑定，下次扫同类包装直接预填。
+     * 只存模板字段；codeKey 已由 PackageCodeParser 规范化，
+     * 追溯码只含前 7 位药品标识码，完整码不落库。
+     */
+    suspend fun rememberPackageCode(codeKey: String, medication: Medication) {
+        val dao = packageCodeDao ?: return
+        dao.upsert(
+            PackageCode(
+                codeKey = codeKey,
+                genericName = medication.genericName,
+                brandName = medication.brandName,
+                specification = medication.specification,
+                packageUnit = medication.packageUnit,
+                dosageForm = medication.dosageForm,
+                packageSize = medication.packageSize,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
     }
 }

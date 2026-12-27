@@ -1,6 +1,8 @@
 package com.handy.medialert.ui.screens
 
 import android.Manifest
+import android.app.Activity
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -36,6 +38,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.handy.medialert.MediAlertApplication
 import com.handy.medialert.R
 import com.handy.medialert.calendar.CalendarManager
 import com.handy.medialert.viewmodel.MedicationViewModel
@@ -80,6 +83,18 @@ fun SettingsScreen(
     var hasNotificationPermission by remember {
         mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU)
     }
+    // 应用通知总开关与提醒渠道是否开启（权限已授予但总开关/渠道关闭时通知仍不显示）
+    var notificationsEnabled by remember { mutableStateOf(true) }
+    var notificationChannelEnabled by remember { mutableStateOf(true) }
+    // 是否已请求过通知权限：用于区分首次请求与永久拒绝（永久拒绝只能去系统设置开启）
+    var notificationPermissionRequested by remember {
+        mutableStateOf(
+            context.getSharedPreferences("medialert_prefs", android.content.Context.MODE_PRIVATE)
+                .getBoolean("notification_permission_requested", false)
+        )
+    }
+    // 上次复查时通知是否可用：从不可用变为可用时触发一次提醒对账补发
+    var wasNotificationUsable by remember { mutableStateOf<Boolean?>(null) }
 
     var calendars by remember { mutableStateOf(emptyList<CalendarManager.CalendarInfo>()) }
     var isLoadingCalendars by remember { mutableStateOf(true) }
@@ -96,6 +111,17 @@ fun SettingsScreen(
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED
         withContext(Dispatchers.IO) {
+            val notificationManager = context.getSystemService(NotificationManager::class.java)
+            notificationsEnabled = notificationManager?.areNotificationsEnabled() ?: true
+            // 渠道尚未创建（null）视为可用，首次发通知时会创建
+            notificationChannelEnabled =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    notificationManager
+                        ?.getNotificationChannel(MediAlertApplication.CHANNEL_ID)
+                        ?.importance != NotificationManager.IMPORTANCE_NONE
+                } else {
+                    true
+                }
             val powerManager = context.getSystemService(PowerManager::class.java)
             isBatteryOptimized =
                 powerManager != null && !powerManager.isIgnoringBatteryOptimizations(context.packageName)
@@ -104,6 +130,13 @@ fun SettingsScreen(
                 canScheduleExactAlarms = alarmManager != null && alarmManager.canScheduleExactAlarms()
             }
         }
+        // 通知从不可用恢复可用（刚授权/刚在系统设置开启）：对账一次，补发窗口内的提醒
+        val notificationUsable =
+            hasNotificationPermission && notificationsEnabled && notificationChannelEnabled
+        if (wasNotificationUsable == false && notificationUsable) {
+            viewModel.reconcileRemindersOnStart()
+        }
+        wasNotificationUsable = notificationUsable
         // 有日历权限且列表为空时（例如刚授权返回）重新加载日历列表
         if (hasCalendarPermission && calendars.isEmpty()) {
             isLoadingCalendars = true
@@ -160,6 +193,13 @@ fun SettingsScreen(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasNotificationPermission = granted
+        notificationPermissionRequested = true
+        context.getSharedPreferences("medialert_prefs", android.content.Context.MODE_PRIVATE)
+            .edit().putBoolean("notification_permission_requested", true).apply()
+        if (granted) {
+            // 授权成功后对账一次：补发窗口内错过的阶段提醒
+            viewModel.reconcileRemindersOnStart()
+        }
     }
 
     // 权限请求
@@ -345,14 +385,24 @@ fun SettingsScreen(
 
             HorizontalDivider()
 
-            // 通知权限状态（Android 13+）
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // 通知状态：权限 + 应用通知总开关 + 提醒渠道，三者都开才算可用
+            run {
+                val notificationUsable =
+                    hasNotificationPermission && notificationsEnabled && notificationChannelEnabled
+                // 永久拒绝：已请求过、未授予、且系统不再展示授权弹窗
+                val activity = context as? Activity
+                val permanentlyDenied = !hasNotificationPermission &&
+                    notificationPermissionRequested &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    activity?.shouldShowRequestPermissionRationale(
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == false
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.notification_permission_title)) },
                     supportingContent = {
                         Text(
                             stringResource(
-                                if (hasNotificationPermission) {
+                                if (notificationUsable) {
                                     R.string.notification_permission_granted
                                 } else {
                                     R.string.notification_permission_not_granted
@@ -364,12 +414,32 @@ fun SettingsScreen(
                         Icon(Icons.Default.Notifications, contentDescription = null)
                     },
                     trailingContent = {
-                        if (!hasNotificationPermission) {
+                        if (!notificationUsable) {
                             Button(
                                 onClick = {
-                                    notificationPermissionLauncher.launch(
-                                        Manifest.permission.POST_NOTIFICATIONS
-                                    )
+                                    if (!hasNotificationPermission && !permanentlyDenied &&
+                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                                    ) {
+                                        notificationPermissionLauncher.launch(
+                                            Manifest.permission.POST_NOTIFICATIONS
+                                        )
+                                    } else {
+                                        // 永久拒绝/总开关或渠道关闭：只能去系统应用通知设置开启
+                                        val intent = Intent(
+                                            Settings.ACTION_APP_NOTIFICATION_SETTINGS
+                                        ).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        }
+                                        runCatching { context.startActivity(intent) }
+                                            .onFailure {
+                                                context.startActivity(
+                                                    Intent(
+                                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                        Uri.parse("package:${context.packageName}")
+                                                    )
+                                                )
+                                            }
+                                    }
                                 }
                             ) {
                                 Text(stringResource(R.string.notification_permission_request))

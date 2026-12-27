@@ -4,43 +4,76 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.util.Log
 import com.handy.medialert.data.entity.Medication
 import java.time.LocalDateTime
 import java.time.ZoneId
 
+/**
+ * 分级递进提醒闹钟调度：每药按 [AlertPlan] 调度耗尽前 4/2/1/0 天四个阶段，
+ * 未补充库存时逐级再提醒。补货后重新注册会先取消全部旧阶段再按新耗尽日计划，
+ * 旧阶段闹钟不会残留误报（接收端另有查库防过期校验）。
+ *
+ * PendingIntent 身份用 Intent data URI（medialert://alarm/{药品id}/{阶段}）区分，
+ * requestCode 固定 0，避免 hash 组合 requestCode 在不同药品间碰撞互相覆盖。
+ */
 class AlarmScheduler(private val context: Context) {
     private val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    private val alertedMarks = AlertedMarkStore(context)
 
     fun scheduleAlarm(medication: Medication) {
-        if (!medication.isActive || medication.daysUntilDepletion() <= 0) {
-            // 已停用/已耗尽：取消可能残留的旧闹钟，避免过期提醒
+        // 先取消全部阶段（含旧版闹钟身份），避免耗尽日变化后旧阶段残留；
+        // 取消异常不阻断后续调度
+        try {
             cancelAlarm(medication.id)
-            return
+        } catch (e: Exception) {
+            Log.w("AlarmScheduler", "取消旧闹钟失败，继续调度：id=${medication.id}", e)
         }
-        val now = LocalDateTime.now()
-        var alertTime = medication.alert1DayDateTime()
-        if (!alertTime.isAfter(now)) {
-            // 提醒时刻已过但药品未耗尽（如耗尽日为明天、今天 14:00 后才注册）：
-            // 改为 1 分钟后补发，而不是直接放弃导致耗尽前无任何通知
-            alertTime = now.plusMinutes(1)
+        if (!medication.isActive) return
+
+        // 清理旧耗尽日期的已提醒标记，并把当前耗尽日已提醒阶段传入计划做补发去重
+        val depletionDate = medication.depletionDate()
+        val alertedStages = try {
+            alertedMarks.pruneOtherDepletionDates(medication.id, depletionDate)
+            alertedMarks.alertedStages(medication.id, depletionDate)
+        } catch (e: Exception) {
+            Log.w("AlarmScheduler", "读取已提醒标记失败，按未提醒处理：id=${medication.id}", e)
+            emptySet()
         }
 
-        val intent = Intent(context, AlarmReceiver::class.java).apply {
+        val planned = AlertPlan.plan(medication, LocalDateTime.now(), alertedStages)
+        planned.forEach { alert ->
+            // 逐阶段隔离异常：单个阶段调度失败不中断其余阶段
+            try {
+                scheduleStage(medication, alert)
+            } catch (e: Exception) {
+                Log.w(
+                    "AlarmScheduler",
+                    "阶段闹钟调度失败：id=${medication.id} stage=${alert.stage.key}",
+                    e
+                )
+            }
+        }
+    }
+
+    private fun scheduleStage(medication: Medication, alert: PlannedAlert) {
+        val intent = stageIntent(medication.id, alert.stage).apply {
             putExtra("medication_id", medication.id)
             putExtra("medication_name", medication.genericName)
-            putExtra("alert_type", "1day")
+            putExtra("alert_type", alert.stage.key)
         }
 
         val pendingIntent = PendingIntent.getBroadcast(
             context,
-            generateRequestCode(medication.id),
+            0,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val triggerAtMillis = alertTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val triggerAtMillis = alert.dateTime.atZone(ZoneId.systemDefault())
+            .toInstant().toEpochMilli()
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
@@ -73,42 +106,55 @@ class AlarmScheduler(private val context: Context) {
         }
     }
 
+    /**
+     * 取消该药品全部阶段闹钟（data URI 身份），并兼容取消旧版闹钟：
+     * 旧版单闹钟与上一版分级闹钟均为无 data 的 Intent + hash requestCode，
+     * 与新身份不重叠，需分别取消。单个取消异常不阻断其余取消。
+     */
     fun cancelAlarm(medicationId: Long) {
-        val intent = Intent(context, AlarmReceiver::class.java)
-        val pendingIntent = PendingIntent.getBroadcast(
-            context,
-            generateRequestCode(medicationId),
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        AlertStage.entries.forEach { stage ->
+            cancelPendingIntent(stageIntent(medicationId, stage), 0)
+            cancelPendingIntent(
+                Intent(context, AlarmReceiver::class.java),
+                legacyStageRequestCode(medicationId, stage)
+            )
+        }
+        cancelPendingIntent(
+            Intent(context, AlarmReceiver::class.java),
+            legacyRequestCode(medicationId)
         )
-        alarmManager.cancel(pendingIntent)
-        pendingIntent.cancel()
     }
 
-    /**
-     * 对账全部闹钟：活跃未耗尽的重新调度，停用/已耗尽的取消。
-     * 单个药品失败不影响其余药品。
-     */
-    fun rescheduleAllAlarms(medications: List<Medication>) {
-        medications.forEach { medication ->
-            try {
-                if (medication.isActive && medication.daysUntilDepletion() > 0) {
-                    cancelAlarm(medication.id)
-                    scheduleAlarm(medication)
-                } else {
-                    cancelAlarm(medication.id)
-                }
-            } catch (e: Exception) {
-                Log.w("AlarmScheduler", "闹钟对账失败：id=${medication.id}", e)
-            }
+    private fun cancelPendingIntent(intent: Intent, requestCode: Int) {
+        try {
+            val pendingIntent = PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            alarmManager.cancel(pendingIntent)
+            pendingIntent.cancel()
+        } catch (e: Exception) {
+            Log.w("AlarmScheduler", "取消闹钟失败：requestCode=$requestCode", e)
         }
     }
 
-    /**
-     * 生成安全的 PendingIntent requestCode
-     * 使用 hashCode 避免 Long 转 Int 的溢出问题
-     */
-    private fun generateRequestCode(medicationId: Long): Int {
-        return medicationId.hashCode()
+    /** 阶段闹钟 Intent：data URI 承载药品+阶段身份，extras 不参与身份判定 */
+    private fun stageIntent(medicationId: Long, stage: AlertStage): Intent =
+        Intent(context, AlarmReceiver::class.java).apply {
+            data = Uri.parse("medialert://alarm/$medicationId/${stage.key}")
+        }
+
+    companion object {
+        /** 上一版分级闹钟 requestCode（无 data 身份），仅用于升级后取消残留 */
+        fun legacyStageRequestCode(medicationId: Long, stage: AlertStage): Int {
+            return medicationId.hashCode() * 31 + stage.ordinal
+        }
+
+        /** 旧版单闹钟 requestCode，仅用于升级后取消残留 */
+        fun legacyRequestCode(medicationId: Long): Int {
+            return medicationId.hashCode()
+        }
     }
 }
