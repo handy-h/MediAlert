@@ -1,6 +1,7 @@
 package com.handy.medialert.reminder
 
 import android.content.Context
+import android.util.Log
 import com.handy.medialert.alarm.AlarmScheduler
 import com.handy.medialert.calendar.CalendarManager
 import com.handy.medialert.data.entity.Medication
@@ -14,6 +15,10 @@ import kotlinx.coroutines.withContext
  * 提醒管理器
  * 负责协调闹钟提醒和日历提醒的注册/取消
  * 解耦 ViewModel 与系统服务的直接依赖
+ *
+ * 并发说明：所有公开方法都在 [registerMutex] 内执行，内部逻辑拆为无锁的
+ * cancelInternal 等函数，避免 Mutex 不可重入导致的死锁。
+ * 日历事件 ID 只通过定向更新写库，禁止整行 update 用旧快照覆盖库存等字段。
  */
 class ReminderManager(
     private val context: Context,
@@ -21,40 +26,58 @@ class ReminderManager(
     private val alarmScheduler: AlarmScheduler = AlarmScheduler(context),
     private val calendarManager: CalendarManager = CalendarManager(context)
 ) {
-    // 防止短时间内对同一药品重复调用 registerReminders 时的竞态（先取消再注册的窗口）
     private val registerMutex = Mutex()
 
     /**
-     * 为药品注册提醒（闹钟 + 日历）
-     * @param medication 药品信息
-     * @param calendarId 日历账户ID（可选）
-     * @return 更新后的药品（包含 calendarEventId）
+     * 为药品注册提醒（闹钟 + 日历）。
+     * 药品已停用/已耗尽时先取消旧提醒再返回，避免过期提醒残留。
+     * 日历失败不阻断闹钟注册；calendarId 为 null 时删除旧日历事件、只注册闹钟。
+     * @return 更新后的药品（包含最新 calendarEventId）
      */
     suspend fun registerReminders(
         medication: Medication,
         calendarId: Long? = null
     ): Medication = withContext(Dispatchers.IO) {
-        if (!medication.isActive || medication.daysUntilDepletion() <= 0) {
-            return@withContext medication
-        }
-
         registerMutex.withLock {
-            // 取消旧提醒
-            cancelReminders(medication)
-
-            // 注册日历事件（提前4天）
-            val newEventId = calendarId?.let {
-                calendarManager.addMedicationAlert(it, medication, medication.calendarEventId)
+            if (!medication.isActive || medication.daysUntilDepletion() <= 0) {
+                val idCleared = cancelInternal(medication)
+                return@withLock if (idCleared) medication.copy(calendarEventId = null) else medication
             }
 
-            // 注册闹钟（提前1天）
-            alarmScheduler.scheduleAlarm(medication)
+            var newEventId: Long? = medication.calendarEventId
 
-            // 如果生成了新的事件ID，更新数据库
-            return@withContext if (newEventId != null && newEventId != medication.calendarEventId) {
-                val updated = medication.copy(calendarEventId = newEventId)
-                repository.updateMedication(updated)
-                updated
+            // 日历事件（提前4天）：失败只记录日志，保留旧 ID 待后续清理，不阻断闹钟
+            try {
+                if (calendarId != null) {
+                    val result = calendarManager.addMedicationAlert(
+                        calendarId, medication, medication.calendarEventId
+                    )
+                    if (result != null) newEventId = result
+                } else if (medication.calendarEventId != null) {
+                    // 未选择日历：删除旧事件，删除成功才清 ID
+                    if (calendarManager.deleteEvent(medication.calendarEventId)) {
+                        newEventId = null
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("ReminderManager", "日历提醒注册失败：id=${medication.id}", e)
+            }
+
+            // 闹钟（提前1天）：无论日历成败都注册
+            try {
+                alarmScheduler.scheduleAlarm(medication)
+            } catch (e: Exception) {
+                Log.w("ReminderManager", "闹钟注册失败：id=${medication.id}", e)
+            }
+
+            // 事件 ID 变化时定向写库
+            if (newEventId != medication.calendarEventId) {
+                try {
+                    repository.updateCalendarEventId(medication.id, newEventId)
+                } catch (e: Exception) {
+                    Log.w("ReminderManager", "更新 calendarEventId 失败：id=${medication.id}", e)
+                }
+                medication.copy(calendarEventId = newEventId)
             } else {
                 medication
             }
@@ -62,40 +85,75 @@ class ReminderManager(
     }
 
     /**
-     * 取消药品的所有提醒
-     * @param medication 药品信息
+     * 取消药品的所有提醒（闹钟 + 日历事件）。
+     * 日历事件删除成功才清除数据库中的 ID；失败保留 ID 待权限恢复后清理。
      */
-    suspend fun cancelReminders(medication: Medication) = withContext(Dispatchers.IO) {
-        // 取消闹钟
-        alarmScheduler.cancelAlarm(medication.id)
-
-        // 取消日历事件
-        medication.calendarEventId?.let { eventId ->
-            calendarManager.deleteEvent(eventId)
-            // 清除事件ID
-            val updated = medication.copy(calendarEventId = null)
-            repository.updateMedication(updated)
+    suspend fun cancelReminders(medication: Medication) {
+        withContext(Dispatchers.IO) {
+            registerMutex.withLock {
+                cancelInternal(medication)
+            }
         }
     }
 
     /**
-     * 刷新所有活跃药品的提醒
-     * 先取消旧提醒再重新注册（日历事件+闹钟）
-     * @param medications 药品列表
-     * @param calendarId 日历账户ID（null 则只注册闹钟，不创建日历事件）
+     * 无锁取消逻辑；调用方必须已持有 registerMutex。
+     * @return true 表示数据库中已无事件 ID（本就没有，或删除并清除成功）
+     */
+    private suspend fun cancelInternal(medication: Medication): Boolean {
+        try {
+            alarmScheduler.cancelAlarm(medication.id)
+        } catch (e: Exception) {
+            Log.w("ReminderManager", "取消闹钟失败：id=${medication.id}", e)
+        }
+
+        val eventId = medication.calendarEventId ?: return true
+        val deleted = try {
+            calendarManager.deleteEvent(eventId)
+        } catch (e: Exception) {
+            Log.w("ReminderManager", "删除日历事件失败：id=${medication.id}", e)
+            false
+        }
+        if (!deleted) return false
+        return try {
+            repository.updateCalendarEventId(medication.id, null)
+            true
+        } catch (e: Exception) {
+            Log.w("ReminderManager", "清除 calendarEventId 失败：id=${medication.id}", e)
+            false
+        }
+    }
+
+    /**
+     * 刷新全部药品的提醒：活跃未耗尽的重新注册，停用/已耗尽的取消旧提醒。
+     * 逐项隔离异常，单个药品失败不中断整批。
+     * @param calendarId 日历账户ID（null 则只注册闹钟，并清理旧日历事件）
      */
     suspend fun refreshAllReminders(
         medications: List<Medication>,
         calendarId: Long?
     ) = withContext(Dispatchers.IO) {
-        medications.filter { it.isActive }.forEach { medication ->
-            registerReminders(medication, calendarId)
+        medications.forEach { medication ->
+            try {
+                registerReminders(medication, calendarId)
+            } catch (e: Exception) {
+                Log.w("ReminderManager", "刷新提醒失败：id=${medication.id}", e)
+            }
         }
     }
 
     /**
-     * 设备重启后重新注册所有提醒
-     * @param medications 活跃药品列表
+     * 只对账闹钟（不碰日历事件）：活跃未耗尽的调度，停用/已耗尽的取消。
+     * 用于精确闹钟权限变化、应用启动自愈等场景。
+     */
+    suspend fun reconcileAlarms(medications: List<Medication>) = withContext(Dispatchers.IO) {
+        registerMutex.withLock {
+            alarmScheduler.rescheduleAllAlarms(medications)
+        }
+    }
+
+    /**
+     * 设备重启后重新注册所有提醒（兼容旧调用，等同闹钟对账）
      */
     fun rescheduleAllAlarms(medications: List<Medication>) {
         alarmScheduler.rescheduleAllAlarms(medications)

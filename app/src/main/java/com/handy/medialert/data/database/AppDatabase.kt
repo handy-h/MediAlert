@@ -35,7 +35,9 @@ abstract class AppDatabase : RoomDatabase() {
                     "medialert_database"
                 )
                     .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
-                    .fallbackToDestructiveMigration(true)
+                    // 不使用 fallbackToDestructiveMigration：缺迁移路径时宁可报错，
+                    // 也不能静默删表清空全部药品。仅降级安装时允许破坏性重建。
+                    .fallbackToDestructiveMigrationOnDowngrade(true)
                     .build()
                 INSTANCE = instance
                 instance

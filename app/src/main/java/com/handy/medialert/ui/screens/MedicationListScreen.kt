@@ -22,6 +22,8 @@ import com.handy.medialert.ui.components.EmptyState
 import com.handy.medialert.ui.components.MedicationCard
 import com.handy.medialert.ui.components.ReduceStockDialog
 import com.handy.medialert.viewmodel.MedicationViewModel
+import java.time.LocalDate
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -34,6 +36,15 @@ fun MedicationListScreen(
     viewModel: MedicationViewModel = viewModel()
 ) {
     val medications by viewModel.activeMedications.collectAsStateWithLifecycle()
+    val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    // 每分钟刷新“今天”，跨午夜后排序与剩余天数自动更新
+    var today by remember { mutableStateOf(LocalDate.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000)
+            today = LocalDate.now()
+        }
+    }
     var showAddStockDialog by remember { mutableStateOf(false) }
     var showReduceStockDialog by remember { mutableStateOf(false) }
     var selectedMedication by remember { mutableStateOf<Medication?>(null) }
@@ -41,9 +52,9 @@ fun MedicationListScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     LaunchedEffect(errorMessage) {
-        errorMessage?.let {
-            snackbarHostState.showSnackbar(it)
+        errorMessage?.let { message ->
             viewModel.clearErrorMessage()
+            snackbarHostState.showSnackbar(message)
         }
     }
 
@@ -81,7 +92,7 @@ fun MedicationListScreen(
             )
         } else {
             // 使用 remember 缓存排序结果，避免每次重组都重新计算 daysUntilDepletion()
-            val sortedMedications = remember(medications) {
+            val sortedMedications = remember(medications, today) {
                 medications.sortedBy { it.daysUntilDepletion() }
             }
             LazyColumn(
@@ -92,7 +103,8 @@ fun MedicationListScreen(
             ) {
                 items(
                     items = sortedMedications,
-                    key = { it.id }
+                    // key 含 today，跨日时卡片按新日期重算剩余天数
+                    key = { "${it.id}_$today" }
                 ) { medication ->
                     MedicationCard(
                         medication = medication,
@@ -109,7 +121,8 @@ fun MedicationListScreen(
                         },
                         onEdit = {
                             onEditMedication(medication.id)
-                        }
+                        },
+                        isBusy = isBusy
                     )
                 }
             }
@@ -129,7 +142,8 @@ fun MedicationListScreen(
                 onDismiss = {
                     showAddStockDialog = false
                     selectedMedication = null
-                }
+                },
+                isBusy = isBusy
             )
         }
     }
@@ -147,7 +161,8 @@ fun MedicationListScreen(
                 onDismiss = {
                     showReduceStockDialog = false
                     selectedMedication = null
-                }
+                },
+                isBusy = isBusy
             )
         }
     }

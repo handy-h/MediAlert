@@ -1,4 +1,4 @@
-﻿package com.handy.medialert.ui.components
+package com.handy.medialert.ui.components
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -6,7 +6,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -19,6 +23,8 @@ import com.handy.medialert.data.entity.Medication
 import com.handy.medialert.ui.theme.NormalGreen
 import com.handy.medialert.ui.theme.UrgentRed
 import com.handy.medialert.ui.theme.WarningYellow
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
@@ -30,8 +36,10 @@ fun MedicationCard(
     onReduceStock: () -> Unit,
     onDeactivate: () -> Unit,
     onEdit: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isBusy: Boolean = false
 ) {
+    var showDeactivateConfirm by rememberSaveable(medication.id) { mutableStateOf(false) }
     val daysLeft = medication.daysUntilDepletion()
     val depletionDate = medication.depletionDate()
     val dayOfWeek = depletionDate.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
@@ -105,7 +113,7 @@ fun MedicationCard(
 
             // 规格信息
             Text(
-                text = stringResource(R.string.spec_display, medication.specification ?: stringResource(R.string.not_filled), medication.packageSize, medication.dosageForm, medication.packageUnit),
+                text = stringResource(R.string.spec_display, medication.specification ?: stringResource(R.string.not_filled), formatNumberLossless(medication.packageSize), medication.dosageForm, medication.packageUnit),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -130,9 +138,9 @@ fun MedicationCard(
             // 用药频率
             val freqText = when (medication.frequencyType) {
                 com.handy.medialert.data.entity.FrequencyType.EVERY_X_DAYS ->
-                    stringResource(R.string.freq_every_x_days_format, medication.frequencyValue, medication.dailyDosage, medication.dosageForm)
+                    stringResource(R.string.freq_every_x_days_format, medication.frequencyValue, formatNumberLossless(medication.dailyDosage), medication.dosageForm)
                 com.handy.medialert.data.entity.FrequencyType.EVERY_XTH_DAY ->
-                    stringResource(R.string.freq_every_xth_day_format, medication.frequencyValue, medication.dailyDosage, medication.dosageForm)
+                    stringResource(R.string.freq_every_xth_day_format, medication.frequencyValue, formatNumberLossless(medication.dailyDosage), medication.dosageForm)
             }
             Text(
                 text = stringResource(R.string.dosage_display, freqText),
@@ -147,16 +155,51 @@ fun MedicationCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
             ) {
-                OutlinedIconButton(onClick = onAddStock) {
+                OutlinedIconButton(onClick = onAddStock, enabled = !isBusy) {
                     Icon(Icons.Default.Add, contentDescription = stringResource(R.string.restock), modifier = Modifier.size(22.dp))
                 }
-                OutlinedIconButton(onClick = onReduceStock) {
+                OutlinedIconButton(onClick = onReduceStock, enabled = !isBusy) {
                     Icon(Icons.Default.Remove, contentDescription = stringResource(R.string.consume), modifier = Modifier.size(22.dp))
                 }
-                OutlinedIconButton(onClick = onDeactivate) {
+                OutlinedIconButton(onClick = { showDeactivateConfirm = true }, enabled = !isBusy) {
                     Icon(Icons.Default.Pause, contentDescription = stringResource(R.string.deactivate), modifier = Modifier.size(22.dp))
                 }
             }
         }
     }
+
+    if (showDeactivateConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeactivateConfirm = false },
+            title = { Text(stringResource(R.string.deactivate_confirm_title)) },
+            text = {
+                Text(stringResource(R.string.deactivate_confirm_message, medication.genericName))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeactivateConfirm = false
+                        onDeactivate()
+                    },
+                    enabled = !isBusy
+                ) {
+                    Text(stringResource(R.string.deactivate))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeactivateConfirm = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+}
+
+/** 无损去尾零格式化：14.5 显示 "14.5"、0.25 显示 "0.25"、14.0 显示 "14" */
+private fun formatNumberLossless(value: Double): String {
+    if (!value.isFinite()) return value.toString()
+    return BigDecimal.valueOf(value)
+        .setScale(6, RoundingMode.HALF_UP)
+        .stripTrailingZeros()
+        .toPlainString()
 }

@@ -8,7 +8,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -25,6 +27,15 @@ fun InactiveMedicationsScreen(
     viewModel: MedicationViewModel = viewModel()
 ) {
     val medications by viewModel.inactiveMedications.collectAsStateWithLifecycle()
+    val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
+    LaunchedEffect(errorMessage) {
+        errorMessage?.let { message ->
+            viewModel.clearErrorMessage()
+            snackbarHostState.showSnackbar(message)
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -36,7 +47,8 @@ fun InactiveMedicationsScreen(
                     }
                 }
             )
-        }
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { paddingValues ->
         if (medications.isEmpty()) {
             EmptyState(
@@ -53,7 +65,7 @@ fun InactiveMedicationsScreen(
                     .padding(paddingValues),
                 contentPadding = PaddingValues(vertical = 8.dp)
             ) {
-                items(medications) { medication ->
+                items(medications, key = { it.id }) { medication ->
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -84,7 +96,8 @@ fun InactiveMedicationsScreen(
                                 )
                             }
                             IconButton(
-                                onClick = { viewModel.activateMedication(medication.id) }
+                                onClick = { viewModel.activateMedication(medication.id) },
+                                enabled = !isBusy
                             ) {
                                 Icon(
                                     Icons.Default.PlayArrow,

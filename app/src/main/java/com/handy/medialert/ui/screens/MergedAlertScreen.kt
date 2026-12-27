@@ -7,8 +7,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -22,6 +25,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -30,7 +34,15 @@ fun MergedAlertScreen(
     viewModel: MedicationViewModel = viewModel()
 ) {
     val medications by viewModel.activeMedications.collectAsStateWithLifecycle()
-    val mergedAlerts = remember(medications) { calculateMergedAlerts(medications) }
+    // 每分钟刷新“今天”，跨午夜后过期提醒自动消失
+    var today by remember { mutableStateOf(LocalDate.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000)
+            today = LocalDate.now()
+        }
+    }
+    val mergedAlerts = remember(medications, today) { calculateMergedAlerts(medications, today) }
     val dateFormatPattern = stringResource(R.string.date_format_month_day)
     val dateFormatter = remember(dateFormatPattern) { DateTimeFormatter.ofPattern(dateFormatPattern, Locale.getDefault()) }
     val alertList = remember(mergedAlerts) { mergedAlerts.toList() }
@@ -103,12 +115,26 @@ fun MergedAlertScreen(
     }
 }
 
-internal fun calculateMergedAlerts(medications: List<Medication>): Map<LocalDate, List<Medication>> {
-    val activeMeds = medications.filter { it.isActive && it.daysUntilDepletion() > 0 }
+internal fun calculateMergedAlerts(
+    medications: List<Medication>,
+    today: LocalDate = LocalDate.now()
+): Map<LocalDate, List<Medication>> {
+    // 只显示提醒日未过的药品：提前4天或提前1天提醒至少有一个还没到/就是今天
+    val activeMeds = medications.filter { med ->
+        if (!med.isActive || med.daysUntilDepletion() <= 0) {
+            false
+        } else {
+            val depletion = med.depletionDate()
+            !depletion.minusDays(4).isBefore(today) || !depletion.minusDays(1).isBefore(today)
+        }
+    }
     if (activeMeds.isEmpty()) return emptyMap()
 
-    // 计算每个药品的提醒日期（提前4天）
-    val alertDates = activeMeds.map { it to it.depletionDate().minusDays(4) }
+    // 计算每个药品的提醒日期（提前4天）；已过则按今天分组展示，避免出现过去日期
+    val alertDates = activeMeds.map { med ->
+        val alert4 = med.depletionDate().minusDays(4)
+        med to if (alert4.isBefore(today)) today else alert4
+    }
 
     // 按提醒日期分组
     val groupedByAlertDate = alertDates.groupBy { it.second }

@@ -108,6 +108,40 @@ class MedicationRepositoryTest {
         coVerify { medicationDao.insert(sampleMedication) }
     }
 
+    @Test
+    fun addMedication_invalidValues_throwAndDoNotInsert() = runTest {
+        val invalid = listOf(
+            sampleMedication.copy(dailyDosage = 0.0),
+            sampleMedication.copy(dailyDosage = Double.NaN),
+            sampleMedication.copy(dailyDosage = Double.POSITIVE_INFINITY),
+            sampleMedication.copy(packageSize = 0.0),
+            sampleMedication.copy(packageSize = Double.NaN),
+            sampleMedication.copy(currentStock = -1.0),
+            sampleMedication.copy(currentStock = Double.NaN),
+            sampleMedication.copy(frequencyValue = 0),
+            sampleMedication.copy(frequencyValue = 3651),
+            sampleMedication.copy(genericName = "  ")
+        )
+        invalid.forEach { medication ->
+            val result = runCatching { repository.addMedication(medication) }
+            assertTrue(
+                "应抛 IllegalArgumentException: $medication",
+                result.exceptionOrNull() is IllegalArgumentException
+            )
+        }
+        coVerify(exactly = 0) { medicationDao.insert(any()) }
+    }
+
+    @Test
+    fun updateMedication_invalidValues_throwAndDoNotUpdate() = runTest {
+        val result = runCatching {
+            repository.updateMedication(sampleMedication.copy(dailyDosage = 0.0))
+        }
+
+        assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+        coVerify(exactly = 0) { medicationDao.update(any()) }
+    }
+
     // ============================================================
     // 修改药品测试
     // ============================================================
@@ -115,9 +149,51 @@ class MedicationRepositoryTest {
     @Test
     fun updateMedication_delegatesToDao() = runTest {
         val updated = sampleMedication.copy(brandName = "新商品名")
+        coEvery { medicationDao.getById(1L) } returns sampleMedication
 
         repository.updateMedication(updated)
         coVerify { medicationDao.update(updated) }
+    }
+
+    @Test
+    fun updateMedication_preservesCreatedAtCalendarEventIdAndActiveFromDb() = runTest {
+        // 调用方拿着旧快照（停用状态/日历事件/创建时间都是旧值）整行更新时，
+        // 必须以库中现有记录为准，防止库存回退、日历事件成孤儿、停用被改回启用
+        val existing = sampleMedication.copy(
+            isActive = false,
+            calendarEventId = 777L,
+            createdAt = 123456789L
+        )
+        coEvery { medicationDao.getById(1L) } returns existing
+        val staleSnapshot = sampleMedication.copy(
+            brandName = "新商品名",
+            isActive = true,
+            calendarEventId = null,
+            createdAt = 999L
+        )
+
+        repository.updateMedication(staleSnapshot)
+
+        coVerify {
+            medicationDao.update(match<Medication> {
+                it.brandName == "新商品名" &&
+                    !it.isActive &&
+                    it.calendarEventId == 777L &&
+                    it.createdAt == 123456789L
+            })
+        }
+    }
+
+    @Test
+    fun updateMedication_notFound_throws() = runTest {
+        coEvery { medicationDao.getById(999L) } returns null
+
+        val result = runCatching {
+            repository.updateMedication(sampleMedication.copy(id = 999L))
+        }
+
+        assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+        coVerify(exactly = 0) { medicationDao.update(any()) }
     }
 
     @Test
@@ -132,11 +208,14 @@ class MedicationRepositoryTest {
 
     @Test
     fun addStock_updatesStockAndLogsPurchase() = runTest {
-        coEvery { medicationDao.getById(1L) } returns sampleMedication
         val restockDate = LocalDate.of(2026, 12, 18)
+        // 起点 = 补充日，真实剩余 = 28，新库存 = 28 + 14 = 42
+        coEvery { medicationDao.getById(1L) } returns
+            sampleMedication.copy(startDate = restockDate)
 
-        repository.addStock(1L, 14.0, "采购", restockDate = restockDate)
+        val done = repository.addStock(1L, 14.0, "采购", restockDate = restockDate)
 
+        assertTrue(done)
         // 验证库存更新: 28 + 14 = 42；默认策略从补充日重新计算，startDate = 补充日
         coVerify { medicationDao.updateStockAndStartDate(1L, 42.0, restockDate) }
 
@@ -158,14 +237,17 @@ class MedicationRepositoryTest {
         coEvery { medicationDao.getById(1L) } returns medication
         val restockDate = LocalDate.of(2026, 12, 18)
 
-        repository.addStock(
+        val done = repository.addStock(
             medicationId = 1L,
             quantity = 14.0,
             strategy = RestockStrategy.RESET_FROM_RESTOCK_DATE,
             restockDate = restockDate
         )
 
-        coVerify { medicationDao.updateStockAndStartDate(1L, 42.0, restockDate) }
+        assertTrue(done)
+        // 起点 2026-01-01、库存 28、每天 1 片：补充日真实剩余为 0，
+        // 新库存 = 0 + 14 = 14（不能把已消耗部分重复计入）
+        coVerify { medicationDao.updateStockAndStartDate(1L, 14.0, restockDate) }
     }
 
     @Test
@@ -202,10 +284,12 @@ class MedicationRepositoryTest {
     }
 
     @Test
-    fun addStock_medicatioNotFound_doesNothing() = runTest {
+    fun addStock_medicatioNotFound_returnsFalseAndDoesNothing() = runTest {
         coEvery { medicationDao.getById(999L) } returns null
 
-        repository.addStock(999L, 14.0)
+        val done = repository.addStock(999L, 14.0)
+
+        assertFalse(done)
 
         coVerify(exactly = 0) { medicationDao.updateStockAndStartDate(any(), any(), any()) }
         coVerify(exactly = 0) { stockLogDao.insert(any()) }
@@ -218,7 +302,8 @@ class MedicationRepositoryTest {
             transactionCount++
             block()
         }
-        coEvery { medicationDao.getById(1L) } returns sampleMedication
+        coEvery { medicationDao.getById(1L) } returns
+            sampleMedication.copy(startDate = LocalDate.now())
 
         txRepository.addStock(1L, 14.0, "采购")
 
@@ -255,8 +340,9 @@ class MedicationRepositoryTest {
     fun reduceStock_updatesStockAndLogsAdjustment() = runTest {
         coEvery { medicationDao.getById(1L) } returns sampleMedication
 
-        repository.reduceStock(1L, 5.0, "提前消耗")
+        val done = repository.reduceStock(1L, 5.0, "提前消耗")
 
+        assertTrue(done)
         // 验证库存更新: 28 - 5 = 23；消耗不改变原 startDate
         coVerify { medicationDao.updateStockAndStartDate(1L, 23.0, sampleMedication.startDate) }
 
@@ -275,17 +361,28 @@ class MedicationRepositoryTest {
     fun reduceStock_exceedingStock_coercesToZero() = runTest {
         coEvery { medicationDao.getById(1L) } returns sampleMedication
 
-        // 消耗量超过库存: 28 - 100 = -72 → coerceAtLeast(0.0) → 0
-        repository.reduceStock(1L, 100.0)
+        // 消耗量超过库存: 实际扣减 = min(100, 28) = 28，库存归零
+        val done = repository.reduceStock(1L, 100.0)
 
+        assertTrue(done)
         coVerify { medicationDao.updateStockAndStartDate(1L, 0.0, sampleMedication.startDate) }
+        // 日志只记实际扣减量 -28，而不是请求量 -100，账实一致
+        coVerify {
+            stockLogDao.insert(match<StockLog> {
+                it.medicationId == 1L &&
+                    it.type == StockLogType.ADJUSTMENT &&
+                    it.quantity == -28.0
+            })
+        }
     }
 
     @Test
-    fun reduceStock_medicatioNotFound_doesNothing() = runTest {
+    fun reduceStock_medicatioNotFound_returnsFalseAndDoesNothing() = runTest {
         coEvery { medicationDao.getById(999L) } returns null
 
-        repository.reduceStock(999L, 5.0)
+        val done = repository.reduceStock(999L, 5.0)
+
+        assertFalse(done)
 
         coVerify(exactly = 0) { medicationDao.updateStockAndStartDate(any(), any(), any()) }
         coVerify(exactly = 0) { stockLogDao.insert(any()) }

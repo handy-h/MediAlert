@@ -37,4 +37,8 @@ interface MedicationDao {
 
     @Query("UPDATE medications SET isActive = :active WHERE id = :id")
     suspend fun setActive(id: Long, active: Boolean)
+
+    /** 定向更新日历事件 ID，避免整行更新用旧快照覆盖库存等字段 */
+    @Query("UPDATE medications SET calendarEventId = :eventId WHERE id = :id")
+    suspend fun updateCalendarEventId(id: Long, eventId: Long?)
 }

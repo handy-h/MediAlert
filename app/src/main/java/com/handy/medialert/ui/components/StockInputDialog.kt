@@ -8,6 +8,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -29,12 +30,14 @@ fun AddStockDialog(
     title: String,
     medication: Medication,
     onConfirm: (Double, String?, RestockStrategy) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    isBusy: Boolean = false
 ) {
     StockInputDialogContent(
         title = title,
         medication = medication,
         isAddition = true,
+        isBusy = isBusy,
         onConfirm = { quantity, reason, strategy ->
             onConfirm(quantity, reason, strategy ?: RestockStrategy.RESET_FROM_RESTOCK_DATE)
         },
@@ -50,12 +53,14 @@ fun ReduceStockDialog(
     title: String,
     medication: Medication,
     onConfirm: (Double, String?) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    isBusy: Boolean = false
 ) {
     StockInputDialogContent(
         title = title,
         medication = medication,
         isAddition = false,
+        isBusy = isBusy,
         onConfirm = { quantity, reason, _ -> onConfirm(quantity, reason) },
         onDismiss = onDismiss
     )
@@ -67,24 +72,41 @@ private fun StockInputDialogContent(
     title: String,
     medication: Medication,
     isAddition: Boolean,
+    isBusy: Boolean,
     onConfirm: (Double, String?, RestockStrategy?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var packageInput by remember(medication.id) { mutableStateOf("") }
-    var unitInput by remember(medication.id) { mutableStateOf("") }
-    var reason by remember(medication.id) { mutableStateOf("") }
-    // 减少库存时，若输入量超过当前库存则展示错误并阻止提交
-    var showExceedError by remember(medication.id) { mutableStateOf(false) }
-    // 数量非法（<=0、非有限值）时展示错误并阻止提交
-    var showInvalidAmountError by remember(medication.id) { mutableStateOf(false) }
+    // 状态用 rememberSaveable，旋转屏幕不丢失已输入内容
+    var packageInput by rememberSaveable(medication.id, isAddition) { mutableStateOf("") }
+    var unitInput by rememberSaveable(medication.id, isAddition) { mutableStateOf("") }
+    var reason by rememberSaveable(medication.id, isAddition) { mutableStateOf("") }
+    // 减少库存时，若输入量超过真实剩余库存则展示错误并阻止提交
+    var showExceedError by rememberSaveable(medication.id, isAddition) { mutableStateOf(false) }
+    // 数量非法（<=0、非有限值、超上限）时展示错误并阻止提交
+    var showInvalidAmountError by rememberSaveable(medication.id, isAddition) { mutableStateOf(false) }
     // 补货时消耗起点策略：已耗尽默认从补充日重算，未耗尽默认沿用原起点
-    var selectedStrategy by remember(medication.id) {
-        mutableStateOf(medication.defaultRestockStrategy())
+    // 以枚举名保存，rememberSaveable 可直接持久化 String
+    var selectedStrategyName by rememberSaveable(medication.id, isAddition) {
+        mutableStateOf(medication.defaultRestockStrategy().name)
     }
+    val selectedStrategy = RestockStrategy.entries.firstOrNull { it.name == selectedStrategyName }
+        ?: medication.defaultRestockStrategy()
 
-    val packages = packageInput.toIntOrNull() ?: 0
-    val units = unitInput.toDoubleOrNull() ?: 0.0
-    val total = packages * medication.packageSize + units
+    // 真实剩余库存（扣除起点以来已消耗部分），而非锚点 currentStock
+    val remainingStock = medication.remainingStock()
+    val remainingStockDisplay = medication.copy(currentStock = remainingStock).getStockDisplay()
+
+    // 盒数用 Long 解析并校验上限，超限报错而不是静默按 0
+    val packages: Long? = if (packageInput.isEmpty()) 0L else packageInput.toLongOrNull()
+    val packagesValid = packages != null && packages in 0..MAX_PACKAGES
+    // 零散数量：空按 0；"."、Infinity、超上限均视为非法
+    val units: Double? = if (unitInput.isEmpty()) 0.0 else unitInput.toDoubleOrNull()
+    val unitsValid = units != null && units.isFinite() && units in 0.0..MAX_TOTAL_QUANTITY
+    val total = if (packagesValid && unitsValid) {
+        packages!!.toDouble() * medication.packageSize + units!!
+    } else {
+        Double.NaN
+    }
     val previewDepletionDate = if (isAddition && total.isFinite() && total > 0) {
         medication.restocked(total, selectedStrategy).depletionDate()
     } else {
@@ -96,19 +118,36 @@ private fun StockInputDialogContent(
     }
     val hasAmountError = showExceedError || showInvalidAmountError
 
+    // rememberSaveable 会在弹窗关闭后保留状态，关闭/确认时清空，
+    // 避免下次打开同一药品弹窗时残留上次输入
+    fun clearInputs() {
+        packageInput = ""
+        unitInput = ""
+        reason = ""
+        showExceedError = false
+        showInvalidAmountError = false
+    }
+    val handleDismiss = {
+        clearInputs()
+        onDismiss()
+    }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = handleDismiss,
         title = { Text(title) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text(stringResource(R.string.current_stock_display, medication.genericName, medication.getStockDisplay()))
+                Text(stringResource(R.string.current_stock_display, medication.genericName, remainingStockDisplay))
                 Spacer(modifier = Modifier.height(16.dp))
                 OutlinedTextField(
                     value = packageInput,
                     onValueChange = {
-                        packageInput = it.filter { c -> c.isDigit() }
-                        showExceedError = false
-                        showInvalidAmountError = false
+                        // 只接受纯数字模式，非法粘贴整段拒绝而不是剥离改写
+                        if (INTEGER_INPUT_REGEX.matches(it)) {
+                            packageInput = it
+                            showExceedError = false
+                            showInvalidAmountError = false
+                        }
                     },
                     label = { Text(stringResource(R.string.package_count_label, medication.packageUnit)) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -119,9 +158,12 @@ private fun StockInputDialogContent(
                 OutlinedTextField(
                     value = unitInput,
                     onValueChange = {
-                        unitInput = sanitizeDecimalInput(it)
-                        showExceedError = false
-                        showInvalidAmountError = false
+                        // 只接受合法小数模式，非法粘贴整段拒绝而不是剥离改写
+                        if (DECIMAL_INPUT_REGEX.matches(it)) {
+                            unitInput = it
+                            showExceedError = false
+                            showInvalidAmountError = false
+                        }
                     },
                     label = { Text(stringResource(R.string.loose_units_label, medication.dosageForm)) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -145,7 +187,7 @@ private fun StockInputDialogContent(
                 } else if (showExceedError) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = stringResource(R.string.error_reduce_exceeds_stock, medication.getStockDisplay()),
+                        text = stringResource(R.string.error_reduce_exceeds_stock, remainingStockDisplay),
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -162,14 +204,14 @@ private fun StockInputDialogContent(
                             title = stringResource(R.string.restock_strategy_reset_title),
                             description = stringResource(R.string.restock_strategy_reset_desc),
                             selected = selectedStrategy == RestockStrategy.RESET_FROM_RESTOCK_DATE,
-                            onSelect = { selectedStrategy = RestockStrategy.RESET_FROM_RESTOCK_DATE },
+                            onSelect = { selectedStrategyName = RestockStrategy.RESET_FROM_RESTOCK_DATE.name },
                             testTag = "restock_strategy_reset"
                         )
                         RestockStrategyOption(
                             title = stringResource(R.string.restock_strategy_keep_title),
                             description = stringResource(R.string.restock_strategy_keep_desc),
                             selected = selectedStrategy == RestockStrategy.KEEP_ORIGINAL_START,
-                            onSelect = { selectedStrategy = RestockStrategy.KEEP_ORIGINAL_START },
+                            onSelect = { selectedStrategyName = RestockStrategy.KEEP_ORIGINAL_START.name },
                             testTag = "restock_strategy_keep"
                         )
                     }
@@ -189,21 +231,27 @@ private fun StockInputDialogContent(
         },
         confirmButton = {
             TextButton(
+                enabled = !isBusy,
                 onClick = {
-                    if (!total.isFinite() || total <= 0) {
+                    if (isBusy) return@TextButton
+                    if (!packagesValid || !unitsValid ||
+                        !total.isFinite() || total <= 0 || total > MAX_TOTAL_QUANTITY
+                    ) {
                         showInvalidAmountError = true
                         showExceedError = false
                         return@TextButton
                     }
-                    // 减少库存时校验不超量，避免用户误输入导致库存被意外清零
-                    if (!isAddition && total > medication.currentStock) {
+                    // 减少库存时按真实剩余库存校验不超量，避免误输入导致库存被意外清零
+                    if (!isAddition && total > remainingStock + 1e-9) {
                         showExceedError = true
                         showInvalidAmountError = false
                         return@TextButton
                     }
+                    val confirmedReason = reason.takeIf { it.isNotBlank() }
+                    clearInputs()
                     onConfirm(
                         total,
-                        reason.takeIf { it.isNotBlank() },
+                        confirmedReason,
                         if (isAddition) selectedStrategy else null
                     )
                 }
@@ -212,7 +260,7 @@ private fun StockInputDialogContent(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = handleDismiss) {
                 Text(stringResource(R.string.cancel))
             }
         }
@@ -251,11 +299,14 @@ private fun RestockStrategyOption(
     }
 }
 
-/** 小数输入过滤：仅保留数字与一个小数点 */
-private fun sanitizeDecimalInput(input: String): String {
-    val filtered = input.filter { it.isDigit() || it == '.' }
-    val firstDot = filtered.indexOf('.')
-    if (firstDot < 0) return filtered
-    return filtered.substring(0, firstDot + 1) +
-        filtered.substring(firstDot + 1).filter { it.isDigit() }
-}
+/** 整数输入模式：仅数字（空串允许） */
+private val INTEGER_INPUT_REGEX = Regex("^\\d*$")
+
+/** 小数输入模式：数字加至多一个小数点（空串允许） */
+private val DECIMAL_INPUT_REGEX = Regex("^\\d*\\.?\\d*$")
+
+/** 盒数上限，防止超大输入溢出或误操作 */
+private const val MAX_PACKAGES = 1_000_000L
+
+/** 单次补货/消耗总量上限（剂量单位） */
+private const val MAX_TOTAL_QUANTITY = 1_000_000_000.0

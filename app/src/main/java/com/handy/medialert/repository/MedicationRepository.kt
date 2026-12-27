@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import java.time.LocalDate
+import kotlin.math.min
 
 class MedicationRepository(
     private val medicationDao: MedicationDao,
@@ -22,29 +23,77 @@ class MedicationRepository(
     fun getAllMedications(): Flow<List<Medication>> = medicationDao.getAll().flowOn(Dispatchers.IO)
     suspend fun getMedicationById(id: Long): Medication? = medicationDao.getById(id)
 
+    /**
+     * 统一数值校验：所有写入路径（表单/CSV/编辑）都必须经过这里，
+     * 杜绝 0/负/NaN/Infinity/超大值毒数据入库。不合法抛 IllegalArgumentException。
+     */
+    private fun validate(medication: Medication) {
+        require(medication.genericName.isNotBlank()) { "药品名称不能为空" }
+        require(medication.packageUnit.isNotBlank()) { "包装单位不能为空" }
+        require(medication.dosageForm.isNotBlank()) { "剂型不能为空" }
+        require(medication.packageSize.isFinite() && medication.packageSize > 0.0 && medication.packageSize <= 1e6) {
+            "每包数量必须为大于 0 且不超过 1000000 的有限数值"
+        }
+        require(medication.dailyDosage.isFinite() && medication.dailyDosage > 0.0 && medication.dailyDosage <= 1e6) {
+            "每次剂量必须为大于 0 且不超过 1000000 的有限数值"
+        }
+        require(medication.currentStock.isFinite() && medication.currentStock >= 0.0 && medication.currentStock <= 1e9) {
+            "库存必须为不小于 0 且不超过 1000000000 的有限数值"
+        }
+        require(medication.frequencyValue in 1..3650) { "用药频率天数必须在 1 到 3650 之间" }
+    }
+
     suspend fun addMedication(medication: Medication): Long {
+        validate(medication)
         return medicationDao.insert(medication)
     }
 
+    /**
+     * 更新药品。先读现有记录并保留 createdAt / calendarEventId / isActive，
+     * 防止调用方拿着旧快照整行覆盖（库存回退、日历事件成孤儿、停用状态被改回）。
+     * 停用/启用请走 setMedicationActive。记录不存在时抛 IllegalArgumentException，
+     * 不静默插入，避免把“更新失败”伪装成新增一条。
+     */
     suspend fun updateMedication(medication: Medication) {
-        medicationDao.update(medication)
+        validate(medication)
+        val existing = medicationDao.getById(medication.id)
+            ?: throw IllegalArgumentException("药品不存在，无法更新：id=${medication.id}")
+        medicationDao.update(
+            medication.copy(
+                createdAt = existing.createdAt,
+                calendarEventId = existing.calendarEventId,
+                isActive = existing.isActive
+            )
+        )
+    }
+
+    /** 定向更新日历事件 ID（提醒管理专用，不触碰其他字段） */
+    suspend fun updateCalendarEventId(id: Long, eventId: Long?) {
+        medicationDao.updateCalendarEventId(id, eventId)
     }
 
     suspend fun deleteMedication(medication: Medication) {
         medicationDao.delete(medication)
     }
 
+    /**
+     * 补充库存。@return 药品存在并已补货为 true，药品不存在为 false。
+     */
     suspend fun addStock(
         medicationId: Long,
         quantity: Double,
         reason: String? = null,
         strategy: RestockStrategy = RestockStrategy.RESET_FROM_RESTOCK_DATE,
         restockDate: LocalDate = LocalDate.now()
-    ) {
-        require(quantity.isFinite() && quantity > 0) { "补充数量必须为大于 0 的有限数值" }
+    ): Boolean {
+        require(quantity.isFinite() && quantity > 0 && quantity <= 1e9) {
+            "补充数量必须为大于 0 且不超过 1000000000 的有限数值"
+        }
+        var done = false
         transactionRunner tx@{
             val medication = medicationDao.getById(medicationId) ?: return@tx
             val updated = medication.restocked(quantity, strategy, restockDate)
+            require(updated.currentStock.isFinite() && updated.currentStock <= 1e9) { "补充后库存超出允许范围" }
             // 库存与消耗起点（startDate）需同时写入，避免只加库存导致耗尽日期仍停留在过去
             medicationDao.updateStockAndStartDate(medicationId, updated.currentStock, updated.startDate)
             stockLogDao.insert(
@@ -55,25 +104,44 @@ class MedicationRepository(
                     reason = reason
                 )
             )
+            done = true
         }
+        return done
     }
 
-    suspend fun reduceStock(medicationId: Long, quantity: Double, reason: String? = null) {
-        require(quantity.isFinite() && quantity > 0) { "减少数量必须为大于 0 的有限数值" }
+    /**
+     * 减少库存。实际扣减量 = min(请求量, 当前库存)，日志只记实际扣减量，账实一致。
+     * @return 药品存在为 true（哪怕实际扣减为 0），药品不存在为 false。
+     */
+    suspend fun reduceStock(medicationId: Long, quantity: Double, reason: String? = null): Boolean {
+        require(quantity.isFinite() && quantity > 0 && quantity <= 1e9) {
+            "减少数量必须为大于 0 且不超过 1000000000 的有限数值"
+        }
+        var done = false
         transactionRunner tx@{
             val medication = medicationDao.getById(medicationId) ?: return@tx
-            val newStock = (medication.currentStock - quantity).coerceAtLeast(0.0)
+            val stock = if (medication.currentStock.isFinite() && medication.currentStock > 0.0) {
+                medication.currentStock
+            } else {
+                0.0
+            }
+            val actual = min(quantity, stock)
+            val newStock = stock - actual
             // 消耗不改变原消耗起点，仅更新库存
             medicationDao.updateStockAndStartDate(medicationId, newStock, medication.startDate)
-            stockLogDao.insert(
-                StockLog(
-                    medicationId = medicationId,
-                    type = StockLogType.ADJUSTMENT,
-                    quantity = -quantity,
-                    reason = reason
+            if (actual > 0.0) {
+                stockLogDao.insert(
+                    StockLog(
+                        medicationId = medicationId,
+                        type = StockLogType.ADJUSTMENT,
+                        quantity = -actual,
+                        reason = reason
+                    )
                 )
-            )
+            }
+            done = true
         }
+        return done
     }
 
     suspend fun setMedicationActive(medicationId: Long, active: Boolean) {

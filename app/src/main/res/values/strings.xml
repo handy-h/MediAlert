@@ -140,12 +140,12 @@
     <string name="unnamed_calendar">未命名</string>
 
     <!-- 药品卡片 -->
-    <string name="spec_display">规格：%s | %.0f%s/%s</string>
+    <string name="spec_display">规格：%s | %s%s/%s</string>
     <string name="stock_display_label">当前库存：%s</string>
     <string name="depletion_display">耗尽：%s %s</string>
     <string name="dosage_display">用药：%s</string>
-    <string name="freq_every_x_days_format">每%d天%.1f%s</string>
-    <string name="freq_every_xth_day_format">每隔%d天%.1f%s</string>
+    <string name="freq_every_x_days_format">每%d天%s%s</string>
+    <string name="freq_every_xth_day_format">每隔%d天%s%s</string>
 
     <!-- 库存操作弹窗 -->
     <string name="package_count_label">%s数</string>
@@ -228,4 +228,21 @@
 
     <!-- 日历权限拒绝回退提示 -->
     <string name="calendar_reminder_fallback">日历不可用，提醒将仅通过通知闹钟发送</string>
+    <string name="csv_header_start_date">开始日期</string>
+    <string name="csv_header_frequency_type">频率类型</string>
+    <string name="csv_header_frequency_value">频率值</string>
+    <string name="csv_header_daily_dosage_raw">每日剂量（原始值）</string>
+    <string name="csv_header_current_stock_raw">当前库存（原始值）</string>
+    <string name="csv_import_invalid_stock">第%d行：库存无效</string>
+    <string name="csv_import_reminder_failed">第%d行：药品已导入，但提醒注册失败</string>
+    <string name="csv_import_too_many_rows">文件行数超过上限（最多10000行），未导入任何数据</string>
+    <string name="default_package_unit">盒</string>
+    <string name="default_dosage_form">片</string>
+    <string name="deactivate_confirm_title">停用药品</string>
+    <string name="deactivate_confirm_message">确定要停用「%s」吗？停用后将取消其补药提醒，之后可在停用列表中重新启用。</string>
+    <string name="medication_not_found">未找到该药品</string>
+    <string name="notification_permission_title">通知权限</string>
+    <string name="notification_permission_granted">通知权限已开启</string>
+    <string name="notification_permission_not_granted">通知权限未开启，补药提醒通知将无法显示</string>
+    <string name="notification_permission_request">去开启</string>
 </resources>

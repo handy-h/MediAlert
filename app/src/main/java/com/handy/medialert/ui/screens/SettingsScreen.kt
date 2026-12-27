@@ -12,12 +12,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,6 +31,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.handy.medialert.R
 import com.handy.medialert.calendar.CalendarManager
@@ -43,6 +52,15 @@ fun SettingsScreen(
     val context = LocalContext.current
     val calendarManager = remember { CalendarManager(context) }
     val coroutineScope = rememberCoroutineScope()
+    val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
+    LaunchedEffect(errorMessage) {
+        errorMessage?.let { message ->
+            viewModel.clearErrorMessage()
+            snackbarHostState.showSnackbar(message)
+        }
+    }
     var selectedCalendarId by remember { mutableStateOf(viewModel.getSavedCalendarId()) }
     var showCalendarDialog by remember { mutableStateOf(false) }
     var exportPath by remember { mutableStateOf("") }
@@ -54,33 +72,62 @@ fun SettingsScreen(
 
     val calendarFallbackWarning = stringResource(R.string.calendar_reminder_fallback)
 
-    // 电池优化检查（Binder IPC 调用，延迟到后台线程避免阻塞主线程）
+    // 权限/系统状态：进入页面与每次 ON_RESUME 时复查，
+    // 从系统设置授权返回后立即更新（电池优化、精确闹钟、日历、通知）
     var isBatteryOptimized by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            val powerManager = context.getSystemService(PowerManager::class.java)
-            isBatteryOptimized = !powerManager.isIgnoringBatteryOptimizations(context.packageName)
-        }
+    var canScheduleExactAlarms by remember { mutableStateOf(true) }
+    var hasCalendarPermission by remember { mutableStateOf(false) }
+    var hasNotificationPermission by remember {
+        mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU)
     }
 
-    // 日历列表延迟加载，避免主线程阻塞导致ANR
     var calendars by remember { mutableStateOf(emptyList<CalendarManager.CalendarInfo>()) }
     var isLoadingCalendars by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) {
-        calendars = withContext(Dispatchers.IO) { calendarManager.getCalendars() }
-        isLoadingCalendars = false
-    }
 
-    // 精确闹钟权限状态（Android 12+）：canScheduleExactAlarms 为 Binder IPC，延迟到后台线程
-    var canScheduleExactAlarms by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            withContext(Dispatchers.IO) {
+    // 复查全部权限/系统状态；Binder IPC 放后台线程
+    suspend fun refreshPermissionStates() {
+        hasCalendarPermission =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) ==
+                PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALENDAR) ==
+                PackageManager.PERMISSION_GRANTED
+        hasNotificationPermission =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        withContext(Dispatchers.IO) {
+            val powerManager = context.getSystemService(PowerManager::class.java)
+            isBatteryOptimized =
+                powerManager != null && !powerManager.isIgnoringBatteryOptimizations(context.packageName)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val alarmManager = context.getSystemService(android.app.AlarmManager::class.java)
                 canScheduleExactAlarms = alarmManager != null && alarmManager.canScheduleExactAlarms()
             }
         }
+        // 有日历权限且列表为空时（例如刚授权返回）重新加载日历列表
+        if (hasCalendarPermission && calendars.isEmpty()) {
+            isLoadingCalendars = true
+            calendars = withContext(Dispatchers.IO) {
+                runCatching { calendarManager.getCalendars() }.getOrDefault(emptyList())
+            }
+            isLoadingCalendars = false
+        } else {
+            isLoadingCalendars = false
+        }
     }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                coroutineScope.launch { refreshPermissionStates() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // 日历列表延迟加载，避免主线程阻塞导致ANR（见下方 calendars 状态）
 
     // CSV 文件选择器
     val filePickerLauncher = rememberLauncherForActivityResult(
@@ -94,8 +141,8 @@ fun SettingsScreen(
             val importFailMsg = context.getString(R.string.csv_import_fail_count)
             val importNoDataMsg = context.getString(R.string.csv_import_no_data)
             val importMoreErrorsMsg = context.getString(R.string.csv_import_more_errors)
-            coroutineScope.launch {
-                val result = viewModel.importFromCsv(context, uri)
+            // 导入在 ViewModel 作用域执行，旋转屏幕不中断
+            viewModel.importCsv(context, uri) { result ->
                 val parts = mutableListOf<String>()
                 if (result.successCount > 0) parts.add(importSuccessMsg.format(result.successCount))
                 if (result.skipCount > 0) parts.add(importSkipMsg.format(result.skipCount))
@@ -108,6 +155,13 @@ fun SettingsScreen(
         }
     }
 
+    // 通知权限请求
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotificationPermission = granted
+    }
+
     // 权限请求
     val calendarPermissionNeeded = stringResource(R.string.calendar_permission_needed)
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -116,6 +170,7 @@ fun SettingsScreen(
         when {
             permissions[Manifest.permission.READ_CALENDAR] == true &&
             permissions[Manifest.permission.WRITE_CALENDAR] == true -> {
+                hasCalendarPermission = true
                 isLoadingCalendars = true
                 coroutineScope.launch {
                     calendars = withContext(Dispatchers.IO) { calendarManager.getCalendars() }
@@ -143,13 +198,15 @@ fun SettingsScreen(
                     }
                 }
             )
-        }
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { paddingValues ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
                 .padding(16.dp)
+                .verticalScroll(rememberScrollState())
         ) {
             // 日历设置
             ListItem(
@@ -178,7 +235,8 @@ fun SettingsScreen(
                 modifier = Modifier.clickable {
                     if (isLoadingCalendars) return@clickable
                     when {
-                        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED ->
+                        // 同时具备读写日历权限才打开选择框
+                        hasCalendarPermission ->
                             showCalendarDialog = true
                         else -> {
                             permissionLauncher.launch(
@@ -202,15 +260,13 @@ fun SettingsScreen(
                 leadingContent = {
                     Icon(Icons.Default.FileDownload, contentDescription = null)
                 },
-                modifier = Modifier.clickable {
-                    if (!isExporting) {
-                        isExporting = true
-                        exportPath = ""
-                        coroutineScope.launch {
-                            val (path, error) = viewModel.exportToCsv(context)
-                            exportPath = path ?: error ?: exportFailed
-                            isExporting = false
-                        }
+                modifier = Modifier.clickable(enabled = !isBusy && !isExporting) {
+                    isExporting = true
+                    exportPath = ""
+                    // 导出在 ViewModel 作用域执行，旋转屏幕不中断
+                    viewModel.exportCsv(context) { path, error ->
+                        exportPath = path ?: error ?: exportFailed
+                        isExporting = false
                     }
                 }
             )
@@ -240,10 +296,8 @@ fun SettingsScreen(
                 leadingContent = {
                     Icon(Icons.Default.FileOpen, contentDescription = null)
                 },
-                modifier = Modifier.clickable {
-                    if (!isImporting) {
-                        filePickerLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "*/*"))
-                    }
+                modifier = Modifier.clickable(enabled = !isBusy && !isImporting) {
+                    filePickerLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "*/*"))
                 }
             )
 
@@ -272,10 +326,8 @@ fun SettingsScreen(
                 leadingContent = {
                     Icon(Icons.Default.Refresh, contentDescription = null)
                 },
-                modifier = Modifier.clickable {
-                    if (!isResetting) {
-                        showResetConfirm = true
-                    }
+                modifier = Modifier.clickable(enabled = !isBusy && !isResetting) {
+                    showResetConfirm = true
                 }
             )
 
@@ -292,6 +344,41 @@ fun SettingsScreen(
             )
 
             HorizontalDivider()
+
+            // 通知权限状态（Android 13+）
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.notification_permission_title)) },
+                    supportingContent = {
+                        Text(
+                            stringResource(
+                                if (hasNotificationPermission) {
+                                    R.string.notification_permission_granted
+                                } else {
+                                    R.string.notification_permission_not_granted
+                                }
+                            )
+                        )
+                    },
+                    leadingContent = {
+                        Icon(Icons.Default.Notifications, contentDescription = null)
+                    },
+                    trailingContent = {
+                        if (!hasNotificationPermission) {
+                            Button(
+                                onClick = {
+                                    notificationPermissionLauncher.launch(
+                                        Manifest.permission.POST_NOTIFICATIONS
+                                    )
+                                }
+                            ) {
+                                Text(stringResource(R.string.notification_permission_request))
+                            }
+                        }
+                    }
+                )
+                HorizontalDivider()
+            }
 
             // 电池优化（后台保活）
             if (isBatteryOptimized) {
@@ -333,8 +420,8 @@ fun SettingsScreen(
             onDismissRequest = { showCalendarDialog = false },
             title = { Text(stringResource(R.string.select_calendar)) },
             text = {
-                Column {
-                    calendars.forEach { calendar ->
+                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                    items(calendars, key = { it.id }) { calendar ->
                         TextButton(
                             onClick = {
                                 selectedCalendarId = calendar.id
@@ -369,7 +456,9 @@ fun SettingsScreen(
             text = { Text(stringResource(R.string.reset_reminders_confirm_msg)) },
             confirmButton = {
                 TextButton(
+                    enabled = !isBusy && !isResetting,
                     onClick = {
+                        if (isBusy || isResetting) return@TextButton
                         showResetConfirm = false
                         isResetting = true
                         viewModel.resetAllReminders { count, error ->

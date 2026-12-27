@@ -7,16 +7,12 @@ import com.handy.medialert.calendar.CalendarManager
 import com.handy.medialert.repository.MedicationRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
-import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.slot
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
-import com.handy.medialert.data.entity.Medication
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReminderManagerTest {
@@ -39,68 +35,68 @@ class ReminderManagerTest {
     }
 
     @Test
-    fun `registerReminders 跳过停用的药品`() = runTest {
+    fun `registerReminders 停用药品取消旧提醒且不注册新提醒`() = runTest {
         val (manager, _, _, alarmScheduler, calendarManager) = buildManager()
-        val med = TestMedications.sample(isActive = false)
+        val med = TestMedications.sample(id = 11L, isActive = false)
 
         manager.registerReminders(med)
 
+        // 停用后旧闹钟必须取消，避免过期提醒残留
+        coVerify { alarmScheduler.cancelAlarm(11L) }
         coVerify(exactly = 0) { alarmScheduler.scheduleAlarm(any()) }
         coVerify(exactly = 0) { calendarManager.addMedicationAlert(any(), any(), any()) }
     }
 
     @Test
-    fun `registerReminders 跳过已耗尽的药品`() = runTest {
+    fun `registerReminders 已耗尽药品取消旧提醒且不注册新提醒`() = runTest {
         val (manager, _, _, alarmScheduler, calendarManager) = buildManager()
         // currentStock = 0 -> 耗尽日期为今天 -> daysUntilDepletion <= 0
-        val med = TestMedications.sample(currentStock = 0.0)
+        val med = TestMedications.sample(id = 12L, currentStock = 0.0)
 
         manager.registerReminders(med)
 
+        coVerify { alarmScheduler.cancelAlarm(12L) }
         coVerify(exactly = 0) { alarmScheduler.scheduleAlarm(any()) }
         coVerify(exactly = 0) { calendarManager.addMedicationAlert(any(), any(), any()) }
     }
 
     @Test
-    fun `registerReminders 活跃药品会取消旧提醒并注册新提醒`() = runTest {
+    fun `registerReminders 活跃药品注册新闹钟与日历事件`() = runTest {
         val (manager, _, _, alarmScheduler, calendarManager) = buildManager()
         val med = TestMedications.sample(id = 7L, calendarEventId = null)
         coEvery { calendarManager.addMedicationAlert(10L, med, null) } returns 999L
 
         manager.registerReminders(med, 10L)
 
-        // 先取消旧闹钟，再注册新闹钟 + 日历事件
-        coVerifyOrder {
-            alarmScheduler.cancelAlarm(7L)
-            alarmScheduler.scheduleAlarm(med)
-        }
+        coVerify { alarmScheduler.scheduleAlarm(med) }
         coVerify { calendarManager.addMedicationAlert(10L, med, null) }
     }
 
     @Test
-    fun `registerReminders 生成新日历事件ID时写回数据库`() = runTest {
+    fun `registerReminders 生成新日历事件ID时定向写回数据库`() = runTest {
         val (manager, _, repo, _, calendarManager) = buildManager()
-        val med = TestMedications.sample(calendarEventId = null)
+        val med = TestMedications.sample(id = 13L, calendarEventId = null)
         coEvery { calendarManager.addMedicationAlert(10L, med, null) } returns 999L
 
-        manager.registerReminders(med, 10L)
+        val result = manager.registerReminders(med, 10L)
 
-        val captor = slot<Medication>()
-        coVerify { repo.updateMedication(capture(captor)) }
-        assertEquals(999L, captor.captured.calendarEventId)
+        // 只定向更新 calendarEventId，禁止整行 update 用旧快照覆盖库存等字段
+        coVerify { repo.updateCalendarEventId(13L, 999L) }
+        coVerify(exactly = 0) { repo.updateMedication(any()) }
+        assertEquals(999L, result.calendarEventId)
     }
 
     @Test
     fun `cancelReminders 取消闹钟并删除日历事件、清除事件Id`() = runTest {
         val (manager, _, repo, alarmScheduler, calendarManager) = buildManager()
         val med = TestMedications.sample(id = 8L, calendarEventId = 123L)
+        coEvery { calendarManager.deleteEvent(123L) } returns true
 
         manager.cancelReminders(med)
 
         coVerify { alarmScheduler.cancelAlarm(8L) }
         coVerify { calendarManager.deleteEvent(123L) }
-        val captor = slot<Medication>()
-        coVerify { repo.updateMedication(capture(captor)) }
-        assertNull(captor.captured.calendarEventId)
+        coVerify { repo.updateCalendarEventId(8L, null) }
+        coVerify(exactly = 0) { repo.updateMedication(any()) }
     }
 }

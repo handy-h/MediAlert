@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.os.Build
 import androidx.room.withTransaction
 import com.handy.medialert.data.database.AppDatabase
+import com.handy.medialert.reminder.ReminderManager
 import com.handy.medialert.repository.MedicationRepository
 
 class MediAlertApplication : Application() {
@@ -18,6 +19,9 @@ class MediAlertApplication : Application() {
             database.withTransaction { block() }
         }
     }
+
+    /** 全局单例，避免多个 ReminderManager 实例的锁互不互斥 */
+    val reminderManager by lazy { ReminderManager(this, repository) }
 
     override fun onCreate() {
         super.onCreate()

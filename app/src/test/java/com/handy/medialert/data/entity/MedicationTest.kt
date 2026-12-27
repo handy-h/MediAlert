@@ -50,13 +50,14 @@ class MedicationTest {
     }
 
     @Test
-    fun dailyConsumption_zeroDivisor_fallbackToDailyDose() {
+    fun dailyConsumption_zeroDivisor_returnsZero() {
+        // 频率值为 0 是毒数据：日消耗返回 0（视为已耗尽），而不是回退到整剂量误算
         val medication = createMedication(
             frequencyType = FrequencyType.EVERY_X_DAYS,
             frequencyValue = 0,
             dailyDosage = 2.0
         )
-        assertEquals(2.0, medication.dailyConsumption(), 0.001)
+        assertEquals(0.0, medication.dailyConsumption(), 0.001)
     }
 
     @Test
@@ -356,11 +357,13 @@ class MedicationTest {
             restockDate = restockDate
         )
 
-        // 当前库存 = 10 + 30 = 40；起点重置为补充日 -> 耗尽日 = 补充日 + 40
-        assertEquals(40.0, restocked.currentStock, 0.001)
+        // 起点在 100 天前、库存 10、每天 1 片：补充日真实剩余为 0，
+        // 新库存 = 0 + 30 = 30（不能把已消耗的 10 片重复计入）；
+        // 起点重置为补充日 -> 耗尽日 = 补充日 + 30
+        assertEquals(30.0, restocked.currentStock, 0.001)
         assertEquals(restockDate, restocked.startDate)
-        assertEquals(restockDate.plusDays(40), restocked.depletionDate())
-        assertEquals(40, restocked.daysUntilDepletion())
+        assertEquals(restockDate.plusDays(30), restocked.depletionDate())
+        assertEquals(30, restocked.daysUntilDepletion())
     }
 
     @Test
@@ -433,6 +436,137 @@ class MedicationTest {
 
         assertEquals(restockDate, restocked.startDate)
         assertEquals(restockDate.plusDays(7), restocked.depletionDate())
+    }
+
+
+    // ============================================================
+    // 毒数据防御 / 浮点 epsilon / 真实剩余库存
+    // ============================================================
+
+    @Test
+    fun depletionDate_zeroDosagePoison_doesNotCrash() {
+        val startDate = LocalDate.now().minusDays(1)
+        val medication = createMedication(
+            currentStock = 10.0,
+            dailyDosage = 0.0,
+            startDate = startDate
+        )
+        // 0 剂量毒数据视为已耗尽：耗尽日 = 起点，绝不抛 DateTimeException
+        assertEquals(startDate, medication.depletionDate())
+        assertEquals(0, medication.daysUntilDepletion())
+        assertEquals(0.0, medication.remainingStock(), 0.001)
+    }
+
+    @Test
+    fun depletionDate_nanAndInfinityPoison_doesNotCrash() {
+        val startDate = LocalDate.of(2026, 6, 1)
+        val nanStock = createMedication(
+            currentStock = Double.NaN,
+            startDate = startDate
+        )
+        assertEquals(startDate, nanStock.depletionDate())
+
+        val infiniteDosage = createMedication(
+            currentStock = 10.0,
+            dailyDosage = Double.POSITIVE_INFINITY,
+            startDate = startDate
+        )
+        assertEquals(startDate, infiniteDosage.depletionDate())
+
+        val negativeStock = createMedication(
+            currentStock = -5.0,
+            startDate = startDate
+        )
+        assertEquals(startDate, negativeStock.depletionDate())
+    }
+
+    @Test
+    fun depletionDate_hugeFrequencyValue_doesNotOverflow() {
+        // EVERY_XTH_DAY 时 frequencyValue + 1 曾整数溢出为负数
+        val medication = createMedication(
+            currentStock = 10.0,
+            frequencyType = FrequencyType.EVERY_XTH_DAY,
+            frequencyValue = Int.MAX_VALUE,
+            dailyDosage = 1.0,
+            startDate = LocalDate.of(2026, 6, 1)
+        )
+        // 不崩溃即可（日消耗极小，耗尽天数超上限时按已耗尽处理）
+        medication.depletionDate()
+        assertTrue(medication.daysUntilDepletion() >= 0)
+    }
+
+    @Test
+    fun depletionDate_floatEpsilon_doesNotAddExtraDay() {
+        // 2.1 / 0.7 = 3.0000000000000004，向上取整曾多算一天
+        val startDate = LocalDate.of(2026, 6, 1)
+        val medication = createMedication(
+            currentStock = 2.1,
+            dailyDosage = 0.7,
+            startDate = startDate
+        )
+        assertEquals(startDate.plusDays(3), medication.depletionDate())
+    }
+
+    @Test
+    fun getStockDisplay_floatRemainderEpsilon_showsWholePackages() {
+        // 4.2 / 1.4 的余数是 4.44e-16，曾显示科学计数法零头
+        val medication = createMedication(
+            currentStock = 4.2,
+            packageSize = 1.4
+        )
+        assertEquals("3盒", medication.getStockDisplay())
+    }
+
+    @Test
+    fun remainingStock_atStartDate_equalsCurrentStock() {
+        val today = LocalDate.now()
+        val medication = createMedication(
+            currentStock = 10.0,
+            dailyDosage = 1.0,
+            startDate = today
+        )
+        assertEquals(10.0, medication.remainingStock(), 0.001)
+        assertEquals(10.0, medication.remainingStock(today), 0.001)
+    }
+
+    @Test
+    fun remainingStock_afterElapsedDays_subtractsConsumption() {
+        val today = LocalDate.now()
+        val medication = createMedication(
+            currentStock = 10.0,
+            dailyDosage = 1.0,
+            startDate = today.minusDays(3)
+        )
+        assertEquals(7.0, medication.remainingStock(), 0.001)
+        assertEquals(5.0, medication.remainingStock(today.plusDays(2)), 0.001)
+    }
+
+    @Test
+    fun remainingStock_longDepleted_clampsToZero() {
+        val medication = createMedication(
+            currentStock = 10.0,
+            dailyDosage = 1.0,
+            startDate = LocalDate.now().minusDays(100)
+        )
+        assertEquals(0.0, medication.remainingStock(), 0.001)
+    }
+
+    @Test
+    fun restocked_resetWithRemainingStock_addsToRemainingOnly() {
+        // 起点 3 天前、库存 10、每天 1 片：剩余 7，补 30 -> 新库存 37
+        val restockDate = LocalDate.now()
+        val medication = createMedication(
+            currentStock = 10.0,
+            dailyDosage = 1.0,
+            startDate = restockDate.minusDays(3)
+        )
+        val restocked = medication.restocked(
+            quantity = 30.0,
+            strategy = RestockStrategy.RESET_FROM_RESTOCK_DATE,
+            restockDate = restockDate
+        )
+        assertEquals(37.0, restocked.currentStock, 0.001)
+        assertEquals(restockDate.plusDays(37), restocked.depletionDate())
     }
 
     private fun createMedication(

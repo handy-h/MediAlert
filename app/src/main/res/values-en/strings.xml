@@ -136,12 +136,12 @@
     <string name="unnamed_calendar">Unnamed</string>
 
     <!-- Medication Card -->
-    <string name="spec_display">Spec: %s | %.0f%s/%s</string>
+    <string name="spec_display">Spec: %s | %s%s/%s</string>
     <string name="stock_display_label">Current stock: %s</string>
     <string name="depletion_display">Depletes: %s %s</string>
     <string name="dosage_display">Dosage: %s</string>
-    <string name="freq_every_x_days_format">Every %d days %.1f%s</string>
-    <string name="freq_every_xth_day_format">Every %dth day %.1f%s</string>
+    <string name="freq_every_x_days_format">Every %d days %s%s</string>
+    <string name="freq_every_xth_day_format">Every %dth day %s%s</string>
 
     <!-- Stock Input Dialog -->
     <string name="package_count_label">%s count</string>
@@ -224,4 +224,21 @@
 
     <!-- Calendar silent failure warning -->
     <string name="calendar_reminder_fallback">Calendar unavailable — reminders will use notification alarms only</string>
+    <string name="csv_header_start_date">Start Date</string>
+    <string name="csv_header_frequency_type">Frequency Type</string>
+    <string name="csv_header_frequency_value">Frequency Value</string>
+    <string name="csv_header_daily_dosage_raw">Daily Dosage (raw)</string>
+    <string name="csv_header_current_stock_raw">Current Stock (raw)</string>
+    <string name="csv_import_invalid_stock">Row %d: invalid stock</string>
+    <string name="csv_import_reminder_failed">Row %d: medication imported, but reminder registration failed</string>
+    <string name="csv_import_too_many_rows">File exceeds the row limit (max 10000 rows); nothing was imported</string>
+    <string name="default_package_unit">box</string>
+    <string name="default_dosage_form">tablet</string>
+    <string name="deactivate_confirm_title">Deactivate Medication</string>
+    <string name="deactivate_confirm_message">Deactivate \"%s\"? Its refill reminders will be cancelled. You can re-activate it later from the inactive list.</string>
+    <string name="medication_not_found">Medication not found</string>
+    <string name="notification_permission_title">Notification Permission</string>
+    <string name="notification_permission_granted">Notification permission is granted</string>
+    <string name="notification_permission_not_granted">Notification permission is not granted; refill reminder notifications will not be shown</string>
+    <string name="notification_permission_request">Enable</string>
 </resources>
