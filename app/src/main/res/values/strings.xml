@@ -84,8 +84,15 @@
     <!-- 通知 -->
     <string name="notification_channel_name">药品库存预警</string>
     <string name="notification_channel_desc">药品库存即将耗尽的紧急提醒</string>
+    <string name="notification_title_4day">药品库存预警</string>
+    <string name="notification_title_2day">⚠️ 药品仍未补充</string>
     <string name="notification_title_1day">⏰ 药品明天耗尽</string>
+    <string name="notification_title_0day">🚨 药品今天耗尽</string>
     <string name="notification_title_generic">药品库存预警</string>
+    <string name="notification_content_4day">%1$s 还剩约 %2$d 天（%3$s 耗尽），请提前购药补充。</string>
+    <string name="notification_content_2day">%1$s 还剩约 %2$d 天（%3$s 耗尽），尚未补充库存，请尽快购药。</string>
+    <string name="notification_content_1day">%1$s 明天（%3$s）耗尽，还剩约 %2$d 天，请立即购药补充。</string>
+    <string name="notification_content_0day">%1$s 今天（%2$s）耗尽，请立即购药补充，避免断药。</string>
     <string name="notification_content">%s 库存将在明天耗尽，请及时购药补充。</string>
 
     <!-- 权限 -->

@@ -80,8 +80,15 @@
     <!-- Notifications -->
     <string name="notification_channel_name">Medication Stock Alerts</string>
     <string name="notification_channel_desc">Urgent alerts when medication stock is running low</string>
+    <string name="notification_title_4day">Medication Stock Alert</string>
+    <string name="notification_title_2day">⚠️ Still not restocked</string>
     <string name="notification_title_1day">⏰ Running out tomorrow</string>
+    <string name="notification_title_0day">🚨 Running out today</string>
     <string name="notification_title_generic">Medication Stock Alert</string>
+    <string name="notification_content_4day">%1$s has about %2$d days left (runs out %3$s). Please restock soon.</string>
+    <string name="notification_content_2day">%1$s has about %2$d days left (runs out %3$s) and has not been restocked yet. Please buy more.</string>
+    <string name="notification_content_1day">%1$s runs out tomorrow (%3$s), about %2$d day left. Please restock now.</string>
+    <string name="notification_content_0day">%1$s runs out today (%2$s). Please restock immediately to avoid missing doses.</string>
     <string name="notification_content">%s will run out tomorrow. Please restock.</string>
 
     <!-- Permissions -->

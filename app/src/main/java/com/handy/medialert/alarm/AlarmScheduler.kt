@@ -10,37 +10,41 @@ import com.handy.medialert.data.entity.Medication
 import java.time.LocalDateTime
 import java.time.ZoneId
 
+/**
+ * 分级递进提醒闹钟调度：每药按 [AlertPlan] 调度耗尽前 4/2/1/0 天四个阶段，
+ * 未补充库存时逐级再提醒。补货后重新注册会先取消全部旧阶段再按新耗尽日计划，
+ * 旧阶段闹钟不会残留误报（接收端另有查库防过期校验）。
+ */
 class AlarmScheduler(private val context: Context) {
     private val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
     fun scheduleAlarm(medication: Medication) {
-        if (!medication.isActive || medication.daysUntilDepletion() <= 0) {
-            // 已停用/已耗尽：取消可能残留的旧闹钟，避免过期提醒
-            cancelAlarm(medication.id)
-            return
-        }
-        val now = LocalDateTime.now()
-        var alertTime = medication.alert1DayDateTime()
-        if (!alertTime.isAfter(now)) {
-            // 提醒时刻已过但药品未耗尽（如耗尽日为明天、今天 14:00 后才注册）：
-            // 改为 1 分钟后补发，而不是直接放弃导致耗尽前无任何通知
-            alertTime = now.plusMinutes(1)
-        }
+        // 先取消全部阶段（含旧版单闹钟），避免耗尽日变化后旧阶段残留
+        cancelAlarm(medication.id)
+        if (!medication.isActive) return
 
+        val planned = AlertPlan.plan(medication, LocalDateTime.now())
+        planned.forEach { alert ->
+            scheduleStage(medication, alert)
+        }
+    }
+
+    private fun scheduleStage(medication: Medication, alert: PlannedAlert) {
         val intent = Intent(context, AlarmReceiver::class.java).apply {
             putExtra("medication_id", medication.id)
             putExtra("medication_name", medication.genericName)
-            putExtra("alert_type", "1day")
+            putExtra("alert_type", alert.stage.key)
         }
 
         val pendingIntent = PendingIntent.getBroadcast(
             context,
-            generateRequestCode(medication.id),
+            generateRequestCode(medication.id, alert.stage),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val triggerAtMillis = alertTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val triggerAtMillis = alert.dateTime.atZone(ZoneId.systemDefault())
+            .toInstant().toEpochMilli()
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
@@ -73,11 +77,19 @@ class AlarmScheduler(private val context: Context) {
         }
     }
 
+    /** 取消该药品全部阶段闹钟，并兼容取消旧版单闹钟（requestCode 无阶段区分） */
     fun cancelAlarm(medicationId: Long) {
+        AlertStage.entries.forEach { stage ->
+            cancelByRequestCode(generateRequestCode(medicationId, stage))
+        }
+        cancelByRequestCode(legacyRequestCode(medicationId))
+    }
+
+    private fun cancelByRequestCode(requestCode: Int) {
         val intent = Intent(context, AlarmReceiver::class.java)
         val pendingIntent = PendingIntent.getBroadcast(
             context,
-            generateRequestCode(medicationId),
+            requestCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -86,29 +98,31 @@ class AlarmScheduler(private val context: Context) {
     }
 
     /**
-     * 对账全部闹钟：活跃未耗尽的重新调度，停用/已耗尽的取消。
-     * 单个药品失败不影响其余药品。
+     * 对账全部闹钟：活跃药品按分级计划重新调度（含已耗尽的 0day 提醒），
+     * 停用药品取消全部阶段。单个药品失败不影响其余药品。
      */
     fun rescheduleAllAlarms(medications: List<Medication>) {
         medications.forEach { medication ->
             try {
-                if (medication.isActive && medication.daysUntilDepletion() > 0) {
-                    cancelAlarm(medication.id)
-                    scheduleAlarm(medication)
-                } else {
-                    cancelAlarm(medication.id)
-                }
+                scheduleAlarm(medication)
             } catch (e: Exception) {
                 Log.w("AlarmScheduler", "闹钟对账失败：id=${medication.id}", e)
             }
         }
     }
 
-    /**
-     * 生成安全的 PendingIntent requestCode
-     * 使用 hashCode 避免 Long 转 Int 的溢出问题
-     */
-    private fun generateRequestCode(medicationId: Long): Int {
-        return medicationId.hashCode()
+    companion object {
+        /**
+         * 生成安全的 PendingIntent requestCode：药品 + 阶段组合 hash，
+         * 避免 Long 转 Int 溢出，不同阶段互不覆盖。
+         */
+        fun generateRequestCode(medicationId: Long, stage: AlertStage): Int {
+            return medicationId.hashCode() * 31 + stage.ordinal
+        }
+
+        /** 旧版单闹钟 requestCode，仅用于升级后取消残留 */
+        fun legacyRequestCode(medicationId: Long): Int {
+            return medicationId.hashCode()
+        }
     }
 }

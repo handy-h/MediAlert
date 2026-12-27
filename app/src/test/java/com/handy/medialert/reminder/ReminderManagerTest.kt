@@ -48,16 +48,30 @@ class ReminderManagerTest {
     }
 
     @Test
-    fun `registerReminders 已耗尽药品取消旧提醒且不注册新提醒`() = runTest {
+    fun `registerReminders 已耗尽活跃药品仍调度0day闹钟且不建日历事件`() = runTest {
         val (manager, _, _, alarmScheduler, calendarManager) = buildManager()
         // currentStock = 0 -> 耗尽日期为今天 -> daysUntilDepletion <= 0
+        // 分级提醒下已耗尽仍要发耗尽当天紧急通知，日历事件则不再新建
         val med = TestMedications.sample(id = 12L, currentStock = 0.0)
 
         manager.registerReminders(med)
 
-        coVerify { alarmScheduler.cancelAlarm(12L) }
-        coVerify(exactly = 0) { alarmScheduler.scheduleAlarm(any()) }
+        coVerify { alarmScheduler.scheduleAlarm(med) }
         coVerify(exactly = 0) { calendarManager.addMedicationAlert(any(), any(), any()) }
+    }
+
+    @Test
+    fun `registerReminders 已耗尽药品删除旧日历事件并清除事件Id`() = runTest {
+        val (manager, _, repo, alarmScheduler, calendarManager) = buildManager()
+        val med = TestMedications.sample(id = 14L, currentStock = 0.0, calendarEventId = 456L)
+        coEvery { calendarManager.deleteEvent(456L) } returns true
+
+        val result = manager.registerReminders(med, 10L)
+
+        coVerify { calendarManager.deleteEvent(456L) }
+        coVerify { repo.updateCalendarEventId(14L, null) }
+        coVerify { alarmScheduler.scheduleAlarm(med) }
+        assertEquals(null, result.calendarEventId)
     }
 
     @Test
