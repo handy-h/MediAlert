@@ -23,3 +23,7 @@
 # ── OpenCSV ──
 -dontwarn com.opencsv.**
 -keep class com.opencsv.** { *; }
+
+# commons-logging optional logging backends (transitive via OpenCSV, absent at runtime)
+-dontwarn org.apache.logging.log4j.**
+-dontwarn org.slf4j.**

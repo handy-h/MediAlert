@@ -16,6 +16,7 @@ kotlin {
 android {
     namespace = "com.handy.medialert"
     compileSdk = 37
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = "com.handy.medialert"

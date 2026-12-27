@@ -1,5 +1,7 @@
 # 药箱库存管家 (MediAlert)
 
+
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
 家庭药箱库存预警管理应用。通过记录药品库存和用药频率，自动计算耗尽日期，提前提醒补购。
 
 ## 功能特性
@@ -107,3 +109,9 @@ Windows 下使用 `gradlew.bat` 替代 `./gradlew`。
 | Instrumented 测试 | `app/src/androidTest/` | DAO 操作、外键级联、闹钟调度 |
 
 测试框架：JUnit 4 + MockK + kotlinx-coroutines-test
+
+## 许可证
+
+本项目采用 [MIT + No Capture License (MITNC-1.1)](LICENSE)（SPDX-License-Identifier: LicenseRef-MITNC-1.1）。
+
+MITNC-1.1 为 source-available 许可证，并非 OSI 认定的开源许可证；其中 NC 指 No Capture，并非 NonCommercial。非 Excluded Party 可按 MIT 风格使用、复制、修改、合并、发布、分发、再许可和销售本项目；Excluded Party 的定义、排除范围及文本与数据挖掘权利保留见 LICENSE 全文。
