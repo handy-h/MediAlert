@@ -1,13 +1,18 @@
 package com.handy.medialert.ui.screens
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -16,6 +21,8 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.Arrangement
@@ -27,9 +34,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
@@ -48,8 +55,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -57,12 +64,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
+import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
@@ -74,8 +83,11 @@ import com.handy.medialert.scan.PrefillData
 import com.handy.medialert.viewmodel.MedicationViewModel
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -89,6 +101,11 @@ private enum class ScanMode { BARCODE, OCR }
  * 未命中则保留包装码，引导拍照识别或手动填写，保存后自动绑定。
  * 拍照模式：端侧 OCR 提取字段，支持再拍一面补齐空字段。
  * 照片仅在本机识别，不保存、不上传；完整追溯码不落库。
+ *
+ * 并发约定：条码/OCR 回调都是异步的，模式切换或页面销毁后旧回调
+ * 必须失效——用代次计数（generation）+ disposed 标志校验；
+ * OCR 任务在不随 composition 销毁取消的独立 scope 里跑完，
+ * Bitmap 回收与识别器 close 等在途任务全部结束后再做。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -99,11 +116,14 @@ fun ScanEntryScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val scope = rememberCoroutineScope()
 
-    var mode by remember {
-        mutableStateOf(if (initialMode == "ocr") ScanMode.OCR else ScanMode.BARCODE)
+    // 模式抗旋转：以名称 rememberSaveable 保存
+    var modeName by rememberSaveable {
+        mutableStateOf(
+            if (initialMode == "ocr") ScanMode.OCR.name else ScanMode.BARCODE.name
+        )
     }
+    val mode = ScanMode.entries.firstOrNull { it.name == modeName } ?: ScanMode.BARCODE
     val currentMode by rememberUpdatedState(mode)
 
     var hasCameraPermission by remember {
@@ -112,29 +132,103 @@ fun ScanEntryScreen(
                 PackageManager.PERMISSION_GRANTED
         )
     }
-    var permissionRequested by remember { mutableStateOf(false) }
+    var permissionRequested by rememberSaveable { mutableStateOf(false) }
+    // 永久拒绝（勾选不再询问或多次拒绝）：系统弹窗不再出现，只能去设置里开
+    var permissionPermanentlyDenied by rememberSaveable { mutableStateOf(false) }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasCameraPermission = granted
         permissionRequested = true
+        if (!granted) {
+            val activity = context as? Activity
+            permissionPermanentlyDenied = activity != null &&
+                !activity.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
+        } else {
+            permissionPermanentlyDenied = false
+        }
     }
     LaunchedEffect(Unit) {
         if (!hasCameraPermission) {
             permissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
+    // 从系统设置返回时复查权限，用户在设置里开启后页面能直接恢复
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = ContextCompat.checkSelfPermission(
+                    context, Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+                if (granted) {
+                    hasCameraPermission = true
+                    permissionPermanentlyDenied = false
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // 状态提示（字符串资源 id），null 表示无提示
-    var statusMessageRes by remember { mutableStateOf<Int?>(null) }
+    var statusMessageRes by rememberSaveable { mutableStateOf<Int?>(null) }
     var isProcessing by remember { mutableStateOf(false) }
-    var cameraUnavailable by remember { mutableStateOf(false) }
-    // OCR 已提取结果（再拍一面时在此基础上补空字段）
-    var ocrResult by remember { mutableStateOf<PrefillData?>(null) }
-    // 最近一次拍照合并后的原始 OCR 行，页面下方展示供诊断反馈
-    var ocrRawLines by remember { mutableStateOf<List<String>>(emptyList()) }
-    // 条码只处理一次，避免同一码反复触发查询/跳转
+    var cameraUnavailable by rememberSaveable { mutableStateOf(false) }
+    // 相机绑定重试计数：递增触发重新绑定
+    var bindAttempt by rememberSaveable { mutableStateOf(0) }
+
+    // OCR 已提取结果抗旋转：拆字段 rememberSaveable 保存（空串表示未识别）
+    var hasOcrResult by rememberSaveable { mutableStateOf(false) }
+    var ocrGenericName by rememberSaveable { mutableStateOf("") }
+    var ocrBrandName by rememberSaveable { mutableStateOf("") }
+    var ocrSpecification by rememberSaveable { mutableStateOf("") }
+    var ocrPackageUnit by rememberSaveable { mutableStateOf("") }
+    var ocrDosageForm by rememberSaveable { mutableStateOf("") }
+    var ocrPackageSizeText by rememberSaveable { mutableStateOf("") }
+    val ocrResult: PrefillData? = if (!hasOcrResult) {
+        null
+    } else {
+        PrefillData(
+            genericName = ocrGenericName.ifEmpty { null },
+            brandName = ocrBrandName.ifEmpty { null },
+            specification = ocrSpecification.ifEmpty { null },
+            packageUnit = ocrPackageUnit.ifEmpty { null },
+            dosageForm = ocrDosageForm.ifEmpty { null },
+            packageSize = ocrPackageSizeText.toDoubleOrNull()
+        )
+    }
+    fun applyOcrResult(result: PrefillData) {
+        hasOcrResult = true
+        ocrGenericName = result.genericName.orEmpty()
+        ocrBrandName = result.brandName.orEmpty()
+        ocrSpecification = result.specification.orEmpty()
+        ocrPackageUnit = result.packageUnit.orEmpty()
+        ocrDosageForm = result.dosageForm.orEmpty()
+        ocrPackageSizeText = result.packageSize?.toString().orEmpty()
+    }
+    // 最近一次拍照合并后的原始 OCR 行（换行拼接保存，抗旋转），页面下方展示供诊断反馈
+    var ocrRawLinesText by rememberSaveable { mutableStateOf("") }
+    val ocrRawLines = if (ocrRawLinesText.isEmpty()) {
+        emptyList()
+    } else {
+        ocrRawLinesText.split("\n")
+    }
+    // 本次进入扫码页实际扫到的包装码（空串表示没扫过）。
+    // OCR 带回时只传这个本地记录，防止把上一次残留的码串绑到新模板。
+    var scannedCodeKey by rememberSaveable { mutableStateOf("") }
+
+    // 条码只处理一次，避免同一码反复触发查询/跳转；命中导航也只执行一次
     val barcodeHandled = remember { AtomicBoolean(false) }
+    val navigated = remember { AtomicBoolean(false) }
+    // 页面销毁标志与回调代次：模式切换/销毁后旧回调全部失效
+    val disposed = remember { AtomicBoolean(false) }
+    val generation = remember { AtomicInteger(0) }
+    // 在途任务计数：识别器 close 必须等条码/OCR 任务全部结束
+    val barcodeInFlight = remember { AtomicInteger(0) }
+    val ocrInFlight = remember { AtomicInteger(0) }
+    val scannersClosed = remember { AtomicBoolean(false) }
+    // 独立 scope：不随 composition 销毁取消，OCR/查库任务能跑完并正确收尾
+    val workScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Main) }
 
     val previewView = remember {
         PreviewView(context).apply {
@@ -147,6 +241,7 @@ fun ScanEntryScreen(
             .setBarcodeFormats(
                 Barcode.FORMAT_CODE_128,
                 Barcode.FORMAT_EAN_13,
+                Barcode.FORMAT_UPC_A,
                 Barcode.FORMAT_QR_CODE,
                 Barcode.FORMAT_DATA_MATRIX
             )
@@ -160,24 +255,50 @@ fun ScanEntryScreen(
         ImageCapture.Builder()
             // OCR 需要细笔画细节，优先画质而非快门速度
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            // 从源头限制拍照分辨率（约 3000x3000），避免高像素原图
+            // 双通道各持一份 Bitmap 时内存峰值过高
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(3000, 3000),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                        )
+                    )
+                    .build()
+            )
             .build()
     }
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            cameraProvider?.unbindAll()
+    // 页面已销毁且在途任务全部结束时，才关闭识别器与分析线程池（只关一次）
+    fun maybeCloseScanners() {
+        if (disposed.get() && barcodeInFlight.get() == 0 && ocrInFlight.get() == 0 &&
+            scannersClosed.compareAndSet(false, true)
+        ) {
             barcodeScanner.close()
             textRecognizer.close()
             analysisExecutor.shutdown()
         }
     }
 
-    // 有权限后绑定相机用例：预览 + 条码分析 + 拍照
-    LaunchedEffect(hasCameraPermission) {
+    DisposableEffect(Unit) {
+        onDispose {
+            disposed.set(true)
+            generation.incrementAndGet()
+            cameraProvider?.unbindAll()
+            // 不无条件 close：正在跑的 OCR/条码任务完成回调里会再尝试关闭
+            maybeCloseScanners()
+        }
+    }
+
+    // 有权限后绑定相机用例：预览 + 条码分析 + 拍照；bindAttempt 变化时重试绑定
+    LaunchedEffect(hasCameraPermission, bindAttempt) {
         if (!hasCameraPermission) return@LaunchedEffect
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
+            // 页面已销毁时不绑定，避免给已离开的页面挂相机用例
+            if (disposed.get()) return@addListener
             try {
                 val provider = providerFuture.get()
                 cameraProvider = provider
@@ -189,7 +310,9 @@ fun ScanEntryScreen(
                     .build()
                     .also { useCase ->
                         useCase.setAnalyzer(analysisExecutor) { imageProxy ->
-                            if (currentMode != ScanMode.BARCODE || barcodeHandled.get()) {
+                            if (disposed.get() || currentMode != ScanMode.BARCODE ||
+                                barcodeHandled.get()
+                            ) {
                                 imageProxy.close()
                                 return@setAnalyzer
                             }
@@ -198,33 +321,90 @@ fun ScanEntryScreen(
                                 imageProxy.close()
                                 return@setAnalyzer
                             }
+                            val callbackGeneration = generation.get()
                             val inputImage = InputImage.fromMediaImage(
                                 mediaImage,
                                 imageProxy.imageInfo.rotationDegrees
                             )
-                            barcodeScanner.process(inputImage)
+                            barcodeInFlight.incrementAndGet()
+                            try {
+                                barcodeScanner.process(inputImage)
                                 .addOnSuccessListener { barcodes ->
-                                    val rawValue = barcodes.firstOrNull()?.rawValue
-                                    val codeKey = PackageCodeParser.parse(rawValue)
-                                    if (codeKey != null &&
-                                        barcodeHandled.compareAndSet(false, true)
+                                    // 模式已切换或页面已销毁：旧回调失效
+                                    if (disposed.get() ||
+                                        callbackGeneration != generation.get() ||
+                                        currentMode != ScanMode.BARCODE
                                     ) {
-                                        scope.launch {
-                                            val remembered =
-                                                viewModel.findRememberedPackage(codeKey)
-                                            if (remembered != null) {
-                                                // 命中本地映射：预填并返回添加页核对
-                                                viewModel.setPendingPrefill(remembered, codeKey)
-                                                onNavigateBack()
-                                            } else {
-                                                // 未记录：保留包装码，保存后自动绑定
-                                                viewModel.setPendingCodeKey(codeKey)
-                                                statusMessageRes = R.string.scan_code_not_recorded
+                                        return@addOnSuccessListener
+                                    }
+                                    if (barcodes.isEmpty()) return@addOnSuccessListener
+                                    // 同画面多码择优：追溯码优先于商品条码
+                                    val codeKeys = barcodes.mapNotNull {
+                                        PackageCodeParser.parse(it.rawValue)
+                                    }
+                                    val codeKey = codeKeys.firstOrNull {
+                                        it.startsWith("TRACE:")
+                                    } ?: codeKeys.firstOrNull()
+                                    if (codeKey == null) {
+                                        // 扫到码但不是可信包装码：提示并允许继续扫，
+                                        // 不置 handled，用户换个码对准即可
+                                        statusMessageRes = R.string.scan_code_unusable
+                                        return@addOnSuccessListener
+                                    }
+                                    if (!barcodeHandled.compareAndSet(false, true)) {
+                                        return@addOnSuccessListener
+                                    }
+                                    workScope.launch {
+                                        val remembered = try {
+                                            viewModel.findRememberedPackage(codeKey)
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            // 查库失败：提示并重置 handled，允许重新扫
+                                            if (!disposed.get() &&
+                                                callbackGeneration == generation.get() &&
+                                                currentMode == ScanMode.BARCODE
+                                            ) {
+                                                statusMessageRes =
+                                                    R.string.scan_code_lookup_failed
+                                                barcodeHandled.set(false)
                                             }
+                                            return@launch
+                                        }
+                                        // 查库期间模式切换/页面销毁：结果作废
+                                        if (disposed.get() ||
+                                            callbackGeneration != generation.get() ||
+                                            currentMode != ScanMode.BARCODE
+                                        ) {
+                                            return@launch
+                                        }
+                                        scannedCodeKey = codeKey
+                                        if (remembered != null) {
+                                            // 命中本地映射：预填并返回添加页核对（只导航一次）
+                                            if (navigated.compareAndSet(false, true)) {
+                                                viewModel.setPendingPrefill(
+                                                    remembered, codeKey
+                                                )
+                                                onNavigateBack()
+                                            }
+                                        } else {
+                                            // 未记录：保留包装码，保存后自动绑定
+                                            viewModel.setPendingCodeKey(codeKey)
+                                            statusMessageRes =
+                                                R.string.scan_code_not_recorded
                                         }
                                     }
                                 }
-                                .addOnCompleteListener { imageProxy.close() }
+                                    .addOnCompleteListener {
+                                        imageProxy.close()
+                                        barcodeInFlight.decrementAndGet()
+                                        maybeCloseScanners()
+                                    }
+                            } catch (e: Exception) {
+                                imageProxy.close()
+                                barcodeInFlight.decrementAndGet()
+                                maybeCloseScanners()
+                            }
                         }
                     }
                 provider.unbindAll()
@@ -235,8 +415,9 @@ fun ScanEntryScreen(
                     analysis,
                     imageCapture
                 )
+                cameraUnavailable = false
             } catch (e: Exception) {
-                cameraUnavailable = true
+                if (!disposed.get()) cameraUnavailable = true
             }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -244,15 +425,19 @@ fun ScanEntryScreen(
     // 拍照并 OCR（双通道）：原图 + 对比度增强图各识别一次后合并行结果。
     // 低对比白字（如浅灰底白字通用名）原图易漏检，增强通道把白字拉饱和、底色压暗补检。
     // 提取结果与已有结果合并（已有字段优先，新结果补空）。
+    // 任务在独立 scope 跑完：页面销毁不取消，Bitmap 回收与识别器
+    // close 都等任务结束；销毁后不再写页面状态。
     fun takePhotoAndRecognize() {
         if (isProcessing) return
         isProcessing = true
         statusMessageRes = R.string.scan_processing
-        imageCapture.takePicture(
+        ocrInFlight.incrementAndGet()
+        try {
+            imageCapture.takePicture(
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureSuccess(imageProxy: ImageProxy) {
-                    scope.launch {
+                    workScope.launch {
                         var originalBitmap: Bitmap? = null
                         var enhancedBitmap: Bitmap? = null
                         var proxyClosed = false
@@ -299,40 +484,56 @@ fun ScanEntryScreen(
                                     }
                             }
 
+                            // 页面已销毁：结果丢弃，只做收尾（回收/关识别器在 finally）
+                            if (disposed.get()) return@launch
                             if (!anyChannelSucceeded) {
                                 statusMessageRes = R.string.scan_ocr_no_result
                                 return@launch
                             }
                             val mergedLines = mergeOcrLines(channelLines)
-                            ocrRawLines = mergedLines.map { it.text }
+                            ocrRawLinesText = mergedLines.joinToString("\n") { it.text }
                             val extracted = OcrFieldExtractor.extract(mergedLines)
                             val merged = ocrResult?.mergedWith(extracted) ?: extracted
                             if (merged.isEmpty) {
                                 statusMessageRes = R.string.scan_ocr_no_result
                             } else {
-                                ocrResult = merged
+                                applyOcrResult(merged)
                                 statusMessageRes = R.string.scan_ocr_partial_hint
                             }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            statusMessageRes = R.string.scan_ocr_no_result
+                            if (!disposed.get()) {
+                                statusMessageRes = R.string.scan_ocr_no_result
+                            }
                         } finally {
                             if (!proxyClosed) imageProxy.close()
+                            // 两通道识别都结束后才回收 Bitmap
                             originalBitmap?.recycle()
                             enhancedBitmap?.recycle()
-                            // 两通道都完成（或异常兜底）后才复位
-                            isProcessing = false
+                            ocrInFlight.decrementAndGet()
+                            maybeCloseScanners()
+                            if (!disposed.get()) isProcessing = false
                         }
                     }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
-                    isProcessing = false
-                    statusMessageRes = R.string.scan_ocr_no_result
+                    ocrInFlight.decrementAndGet()
+                    maybeCloseScanners()
+                    if (!disposed.get()) {
+                        isProcessing = false
+                        statusMessageRes = R.string.scan_ocr_no_result
+                    }
                 }
             }
-        )
+            )
+        } catch (e: Exception) {
+            ocrInFlight.decrementAndGet()
+            maybeCloseScanners()
+            isProcessing = false
+            statusMessageRes = R.string.scan_ocr_no_result
+        }
     }
 
     Scaffold(
@@ -357,7 +558,7 @@ fun ScanEntryScreen(
                 .padding(horizontal = 16.dp)
         ) {
             if (!hasCameraPermission) {
-                // 无相机权限：说明用途，可重新授权或返回手动录入
+                // 无相机权限：说明用途，可重新授权/去设置开启，或返回手动录入
                 Spacer(modifier = Modifier.height(24.dp))
                 Text(
                     stringResource(R.string.scan_camera_permission_title),
@@ -366,7 +567,27 @@ fun ScanEntryScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(stringResource(R.string.scan_camera_permission_message))
                 Spacer(modifier = Modifier.height(16.dp))
-                if (permissionRequested) {
+                if (permissionPermanentlyDenied) {
+                    // 永久拒绝后系统弹窗不再出现，只能跳系统应用设置开启
+                    Button(
+                        onClick = {
+                            try {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", context.packageName, null)
+                                    )
+                                )
+                            } catch (e: Exception) {
+                                // 个别 ROM 无此设置页时静默，用户仍可手动录入
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.scan_camera_permission_open_settings))
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                } else if (permissionRequested) {
                     Button(
                         onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
                         modifier = Modifier.fillMaxWidth()
@@ -385,18 +606,25 @@ fun ScanEntryScreen(
                 FilterChip(
                     selected = mode == ScanMode.BARCODE,
                     onClick = {
-                        mode = ScanMode.BARCODE
-                        // 切回扫码时允许重新识别（例如换一盒药）
-                        barcodeHandled.set(false)
-                        statusMessageRes = null
+                        if (mode != ScanMode.BARCODE) {
+                            // 模式切换使旧条码/查库回调失效；切回扫码允许重新识别
+                            generation.incrementAndGet()
+                            modeName = ScanMode.BARCODE.name
+                            barcodeHandled.set(false)
+                            navigated.set(false)
+                            statusMessageRes = null
+                        }
                     },
                     label = { Text(stringResource(R.string.scan_mode_barcode)) }
                 )
                 FilterChip(
                     selected = mode == ScanMode.OCR,
                     onClick = {
-                        mode = ScanMode.OCR
-                        statusMessageRes = null
+                        if (mode != ScanMode.OCR) {
+                            generation.incrementAndGet()
+                            modeName = ScanMode.OCR.name
+                            statusMessageRes = null
+                        }
                     },
                     label = { Text(stringResource(R.string.scan_mode_ocr)) }
                 )
@@ -437,6 +665,17 @@ fun ScanEntryScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        // 重新触发相机绑定逻辑
+                        cameraUnavailable = false
+                        bindAttempt++
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(R.string.scan_camera_retry))
+                }
             }
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -457,8 +696,12 @@ fun ScanEntryScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = {
-                            // 带回添加页预填；包装码（若已扫到）由 ViewModel 保留
-                            viewModel.setPendingPrefill(ocrResult!!, null)
+                            // 带回添加页预填；包装码只传本次实际扫到的，
+                            // 没扫过传 null 清除旧残留，防串绑
+                            viewModel.setPendingPrefill(
+                                ocrResult!!,
+                                scannedCodeKey.ifEmpty { null }
+                            )
                             onNavigateBack()
                         },
                         modifier = Modifier.fillMaxWidth()

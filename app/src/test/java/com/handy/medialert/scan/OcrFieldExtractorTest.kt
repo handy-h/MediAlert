@@ -163,6 +163,83 @@ class OcrFieldExtractorTest {
     }
 
     @Test
+    fun `复合剂型分散片完整保留通用名`() {
+        val result = OcrFieldExtractor.extract(
+            listOf(
+                OcrLine("阿莫西林分散片", 120),
+                OcrLine("规格：0.25克×24片", 36),
+                OcrLine("24片装", 50)
+            )
+        )
+        assertEquals("阿莫西林分散片", result.genericName)
+        assertEquals("片", result.dosageForm)
+        // 规格标签值截断到剂量表达式，不拖入包装数量
+        assertEquals("0.25克", result.specification)
+        assertEquals(24.0, result.packageSize!!, 0.0)
+    }
+
+    @Test
+    fun `软胶囊不被胶囊后缀截掉软字`() {
+        val result = OcrFieldExtractor.extract(
+            listOf(
+                OcrLine("维生素E软胶囊", 120),
+                OcrLine("60粒装", 50)
+            )
+        )
+        assertEquals("维生素E软胶囊", result.genericName)
+        assertEquals("粒", result.dosageForm)
+    }
+
+    @Test
+    fun `单字后缀不在行尾且后不跟数量时不误取通用名`() {
+        // 「片」在说明文字中间出现，不能截出假通用名
+        val result = OcrFieldExtractor.extract(
+            listOf(
+                OcrLine("薄膜衣片除去包衣后显白色详见说明书", 60),
+                OcrLine("36粒", 40)
+            )
+        )
+        assertNull(result.genericName)
+    }
+
+    @Test
+    fun `用法用量行数字不误取为每盒数量`() {
+        val result = OcrFieldExtractor.extract(
+            listOf(
+                OcrLine("多烯磷脂酰胆碱胶囊", 120),
+                OcrLine("一次2粒一日3次", 80),
+                OcrLine("36粒", 40)
+            )
+        )
+        assertEquals(36.0, result.packageSize!!, 0.0)
+    }
+
+    @Test
+    fun `只有用法行时包装数量为空`() {
+        val result = OcrFieldExtractor.extract(
+            listOf(
+                OcrLine("多烯磷脂酰胆碱胶囊", 120),
+                OcrLine("每日2片", 80)
+            )
+        )
+        assertNull(result.packageSize)
+    }
+
+    @Test
+    fun `净含量行不误取为规格`() {
+        val result = OcrFieldExtractor.extract(
+            listOf(
+                OcrLine("维生素C咀嚼片", 120),
+                OcrLine("净含量：100克", 60),
+                OcrLine("60片装", 50)
+            )
+        )
+        assertEquals("维生素C咀嚼片", result.genericName)
+        assertNull(result.specification)
+        assertEquals(60.0, result.packageSize!!, 0.0)
+    }
+
+    @Test
     fun `宣传语不被兜底选为通用名`() {
         val result = OcrFieldExtractor.extract(
             listOf(

@@ -223,6 +223,8 @@
         <item>Pill</item>
         <item>Bottle</item>
         <item>Patch</item>
+        <item>Piece</item>
+        <item>Blister</item>
         <item>mL</item>
         <item>g</item>
         <item>mg</item>
@@ -281,4 +283,7 @@
     <string name="scan_ocr_summary_package">Package: %1$s</string>
     <string name="scan_ocr_not_recognized">Not recognized</string>
     <string name="scan_ocr_raw_lines_title">Raw OCR text (for diagnostics)</string>
+    <string name="scan_code_lookup_failed">Failed to look up local records. Point at the barcode again to retry.</string>
+    <string name="scan_camera_permission_open_settings">Open system settings to allow camera</string>
+    <string name="scan_camera_retry">Retry camera</string>
 </resources>

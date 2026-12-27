@@ -51,6 +51,19 @@ data class Medication(
             dailyDosage.isFinite() && dailyDosage > 0.0 &&
             frequencyValue > 0
 
+    /**
+     * 耗尽日是否由真实库存推算（而非无效数据/零库存的回退值）。
+     * 提醒计划据此决定是否发提醒：零库存或数值无效时耗尽日回退为起点，
+     * 不应据此发耗尽当天紧急提醒。
+     */
+    fun hasReliableDepletionDate(): Boolean {
+        if (!hasValidConsumptionInputs() || currentStock <= 0.0) return false
+        val consumption = dailyConsumption()
+        if (consumption <= 0.0) return false
+        val ratio = currentStock / consumption
+        return ratio.isFinite() && ratio <= MAX_DEPLETION_DAYS
+    }
+
     fun dailyConsumption(): Double {
         if (!dailyDosage.isFinite() || dailyDosage <= 0.0 || frequencyValue <= 0) return 0.0
         // 用 Long 做除数，避免 EVERY_XTH_DAY 时 frequencyValue + 1 整数溢出

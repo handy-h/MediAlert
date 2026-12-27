@@ -28,6 +28,15 @@ object OcrFieldExtractor {
     )
 
     private val DOSAGE_SUFFIXES: List<DosageSuffix> = listOf(
+        // 复合剂型必须排在单字后缀（片/胶囊）之前，否则「阿莫西林分散片」
+        // 会被单字「片」先截成「阿莫西林分散片」看似没错、但「软胶囊」
+        // 会被「胶囊」截掉「软」字，通用名不完整
+        DosageSuffix("分散片", "分散片", "片"),
+        DosageSuffix("缓释片", "缓释片", "片"),
+        DosageSuffix("肠溶片", "肠溶片", "片"),
+        DosageSuffix("咀嚼片", "咀嚼片", "片"),
+        DosageSuffix("泡腾片", "泡腾片", "片"),
+        DosageSuffix("软胶囊", "软胶囊", "粒"),
         DosageSuffix("滴眼液", "滴眼液", "支"),
         DosageSuffix("滴眼夜", "滴眼液", "支"),
         DosageSuffix("口服液", "口服液", "支"),
@@ -71,6 +80,16 @@ object OcrFieldExtractor {
     private val PACKAGE_PER_BOX_REGEX = Regex("每盒(\\d+(?:\\.\\d+)?)(粒|片|支|袋|瓶|丸|板|贴|枚)")
     private val PACKAGE_REGEX = Regex("(\\d+(?:\\.\\d+)?)(粒|片|支|袋|瓶|丸|板|贴|枚)装?")
 
+    /** 行首紧跟包装数量（单字剂型后缀后允许的尾巴），如「24片」「200丸装」 */
+    private val PACKAGE_QUANTITY_AT_START_REGEX =
+        Regex("^\\d+(?:\\.\\d+)?(粒|片|支|袋|瓶|丸|板|贴|枚)装?")
+
+    /** 用法用量行关键词：这类行里的数字是单次/每日用量，不是每盒数量 */
+    private val DOSAGE_INSTRUCTION_KEYWORDS = listOf("一次", "一日", "每日", "每次")
+
+    /** 每盒数量上限：超过视为误读（批号、电话等数字串），不采信 */
+    private const val MAX_PACKAGE_SIZE = 10000.0
+
     fun extract(lines: List<OcrLine>): PrefillData {
         // 去空白便于匹配（中文 OCR 常在字间插入空格），空行丢弃
         val cleaned = lines
@@ -110,7 +129,7 @@ object OcrFieldExtractor {
         for (line in lines) {
             if (GENERIC_EXCLUDE_KEYWORDS.any { line.text.contains(it) }) continue
             for (suffix in DOSAGE_SUFFIXES) {
-                val index = line.text.indexOf(suffix.recognized)
+                val index = findSuffixIndex(line.text, suffix) ?: continue
                 if (index < 2) continue // 后缀前至少 2 个字，如「感冒片」
                 val candidate = line.text.substring(0, index)
                     .trimStart { !it.isChineseChar() } + suffix.correct
@@ -122,6 +141,26 @@ object OcrFieldExtractor {
             }
         }
         return best?.first to best?.second
+    }
+
+    /**
+     * 在行内找剂型后缀的位置。多字后缀任意位置可命中；
+     * 单字后缀（丸/散/片）误命中率太高（如「一片叶子」「散步」类说明文字），
+     * 要求位于行尾，或其后紧跟包装数量（如「感冒片24片」「六味地黄丸200丸装」）。
+     * 逐个出现位置检查，返回第一个合格位置。
+     */
+    private fun findSuffixIndex(text: String, suffix: DosageSuffix): Int? {
+        var fromIndex = 0
+        while (true) {
+            val index = text.indexOf(suffix.recognized, fromIndex)
+            if (index < 0) return null
+            if (suffix.recognized.length > 1) return index
+            val rest = text.substring(index + suffix.recognized.length)
+            if (rest.isEmpty() || PACKAGE_QUANTITY_AT_START_REGEX.containsMatchIn(rest)) {
+                return index
+            }
+            fromIndex = index + 1
+        }
     }
 
     /**
@@ -148,18 +187,31 @@ object OcrFieldExtractor {
                 .maxByOrNull { it.heightPx }?.text
     }
 
-    /** 规格：优先「规格：xxx」，其次浓度规格，最后独立剂量值 */
+    /**
+     * 规格：优先「规格：xxx」，其次浓度规格，最后独立剂量值。
+     * 「净含量」行是整盒重量不是制剂规格，整行排除；
+     * 规格标签后的值截断到第一个剂量/浓度表达式，
+     * 避免把「228毫克×36粒」整串（含包装数量）当规格。
+     */
     private fun extractSpecification(lines: List<OcrLine>): String? {
-        for (line in lines) {
+        val candidates = lines.filter { !it.text.contains("净含量") }
+        for (line in candidates) {
             val match = SPEC_LABEL_REGEX.find(line.text) ?: continue
             val value = match.groupValues[1].trim('。', '；', ';', '，', ',')
-            if (value.any { it.isDigit() }) return value
+            val expression = CONCENTRATION_REGEX.find(value)?.value
+                ?: DOSE_REGEX.find(value)?.value
+            if (expression != null) return expression
+            if (value.any { it in '0'..'9' }) {
+                // 无剂量表达式时只取第一个标点前的片段，避免拖入后续说明
+                return value.substringBefore('，').substringBefore(',')
+                    .substringBefore('；').substringBefore(';')
+            }
         }
-        for (line in lines) {
+        for (line in candidates) {
             CONCENTRATION_REGEX.find(line.text)?.let { return it.value }
         }
         // 独立剂量值取字高最大者，避免误取贮藏温度、电话等小字数字
-        return lines
+        return candidates
             .mapNotNull { line -> DOSE_REGEX.find(line.text)?.let { it.value to line.heightPx } }
             .maxByOrNull { it.second }
             ?.first
@@ -170,16 +222,20 @@ object OcrFieldExtractor {
      * @return 每盒数量与计数单位
      */
     private fun extractPackage(lines: List<OcrLine>): Pair<Double?, String?> {
-        for (line in lines) {
+        // 用法用量行（一次2片、一日3次等）整行排除，数字是单次用量不是每盒数量
+        val candidates = lines.filter { line ->
+            DOSAGE_INSTRUCTION_KEYWORDS.none { line.text.contains(it) }
+        }
+        for (line in candidates) {
             val match = PACKAGE_PER_BOX_REGEX.find(line.text) ?: continue
             val size = match.groupValues[1].toDoubleOrNull() ?: continue
-            if (size > 0) return size to match.groupValues[2]
+            if (size > 0 && size <= MAX_PACKAGE_SIZE) return size to match.groupValues[2]
         }
-        val best = lines
+        val best = candidates
             .mapNotNull { line ->
                 val match = PACKAGE_REGEX.find(line.text) ?: return@mapNotNull null
                 val size = match.groupValues[1].toDoubleOrNull() ?: return@mapNotNull null
-                if (size <= 0) return@mapNotNull null
+                if (size <= 0 || size > MAX_PACKAGE_SIZE) return@mapNotNull null
                 Triple(size, match.groupValues[2], line.heightPx)
             }
             .maxByOrNull { it.third }

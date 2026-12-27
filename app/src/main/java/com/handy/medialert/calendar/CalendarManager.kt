@@ -61,8 +61,12 @@ class CalendarManager(private val context: Context) {
 
     /**
      * 添加/更新药品提醒日历事件。
-     * - 已有 existingEventId 时优先原地 update（成功返回原 ID），update 0 行（事件已被删）再 insert；
-     * - 提醒时刻已过但药品未耗尽时，事件时间钳制到 5 分钟后补建，不直接放弃；
+     * - 已有 existingEventId 且所属日历与目标一致时原地 update（成功返回原 ID），
+     *   update 0 行（事件已被删）再 insert；所属日历不一致（用户切换了日历账户）时
+     *   删除旧事件并在新日历重建，避免事件留在旧账户；
+     * - 提醒时刻已过但药品未耗尽时，仅新建事件钳制到 5 分钟后补建；
+     *   已有事件更新时保留原定时刻，不因每次刷新把事件不断前移；
+     * - 更新/新建后先删除该事件已有 Reminders 行再插入一条，避免重复提醒行堆积；
      * - 所有 ContentResolver 异常都捕获并返回 null，绝不向上抛阻断闹钟注册。
      * @return 事件 ID，失败/无权限/已耗尽为 null
      */
@@ -73,44 +77,57 @@ class CalendarManager(private val context: Context) {
         }
         if (!medication.isActive || medication.daysUntilDepletion() <= 0) return null
 
-        val now = LocalDateTime.now()
-        var alertTime = medication.alert4DayDateTime()
-        if (!alertTime.isAfter(now)) {
-            alertTime = now.plusMinutes(5)
+        val rawAlertTime = medication.alert4DayDateTime()
+
+        fun buildValues(alertTime: LocalDateTime): ContentValues {
+            val startMillis = alertTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            return ContentValues().apply {
+                put(CalendarContract.Events.DTSTART, startMillis)
+                put(CalendarContract.Events.DTEND, startMillis + 60 * 60 * 1000) // 1小时事件
+                put(CalendarContract.Events.TITLE, context.getString(R.string.calendar_event_title, medication.genericName))
+                put(CalendarContract.Events.DESCRIPTION, buildDescription(medication))
+                put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
+                put(CalendarContract.Events.HAS_ALARM, 1)
+                put(CalendarContract.Events.RRULE, null as String?) // 一次性事件
+            }
         }
 
-        val startMillis = alertTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val endMillis = startMillis + 60 * 60 * 1000 // 1小时事件
-
-        val values = ContentValues().apply {
-            put(CalendarContract.Events.DTSTART, startMillis)
-            put(CalendarContract.Events.DTEND, endMillis)
-            put(CalendarContract.Events.TITLE, context.getString(R.string.calendar_event_title, medication.genericName))
-            put(CalendarContract.Events.DESCRIPTION, buildDescription(medication))
-            put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
-            put(CalendarContract.Events.HAS_ALARM, 1)
-            put(CalendarContract.Events.RRULE, null as String?) // 一次性事件
+        var eventIdToUpdate = existingEventId
+        if (eventIdToUpdate != null) {
+            // 切换日历账户检测：已有事件不在目标日历时删旧重建
+            val ownerCalendarId = queryEventCalendarId(eventIdToUpdate)
+            if (ownerCalendarId != null && ownerCalendarId != calendarId) {
+                if (!deleteEvent(eventIdToUpdate)) {
+                    // 旧事件删不掉时放弃重建，避免两个账户各留一个事件
+                    Log.w("CalendarManager", "切换日历后删除旧事件失败：eventId=$eventIdToUpdate")
+                    return null
+                }
+                eventIdToUpdate = null
+            }
         }
 
-        // 已有事件：原地更新，避免先删后建产生孤儿/重复事件
-        if (existingEventId != null) {
+        // 已有事件：原地更新（时刻不钳制），避免先删后建产生孤儿/重复事件
+        if (eventIdToUpdate != null) {
             try {
                 val updateUri = Uri.withAppendedPath(
-                    CalendarContract.Events.CONTENT_URI, existingEventId.toString()
+                    CalendarContract.Events.CONTENT_URI, eventIdToUpdate.toString()
                 )
-                val rows = context.contentResolver.update(updateUri, values, null, null)
+                val rows = context.contentResolver.update(updateUri, buildValues(rawAlertTime), null, null)
                 if (rows > 0) {
-                    addReminder(existingEventId)
-                    return existingEventId
+                    replaceReminder(eventIdToUpdate)
+                    return eventIdToUpdate
                 }
                 // rows == 0：事件已不存在，继续走 insert
             } catch (e: Exception) {
-                Log.w("CalendarManager", "更新日历事件失败：eventId=$existingEventId", e)
+                Log.w("CalendarManager", "更新日历事件失败：eventId=$eventIdToUpdate", e)
                 return null
             }
         }
 
-        val insertValues = ContentValues(values).apply {
+        // 新建事件：提醒时刻已过时钳制到 5 分钟后补建，不直接放弃
+        val now = LocalDateTime.now()
+        val alertTime = if (rawAlertTime.isAfter(now)) rawAlertTime else now.plusMinutes(5)
+        val insertValues = buildValues(alertTime).apply {
             put(CalendarContract.Events.CALENDAR_ID, calendarId)
         }
         val eventId = try {
@@ -122,12 +139,46 @@ class CalendarManager(private val context: Context) {
         }
 
         // 添加提醒（提前0分钟，即事件开始时）；失败不影响事件 ID 返回
-        eventId?.let { addReminder(it) }
+        eventId?.let { replaceReminder(it) }
 
         return eventId
     }
 
-    private fun addReminder(eventId: Long) {
+    /**
+     * 查询已有事件所属的日历 ID。无读日历权限/事件不存在/查询异常返回 null，
+     * 调用方据此跳过换账户检测、走原地更新路径。
+     */
+    private fun queryEventCalendarId(eventId: Long): Long? {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR)
+            != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+        return try {
+            val uri = Uri.withAppendedPath(CalendarContract.Events.CONTENT_URI, eventId.toString())
+            context.contentResolver.query(
+                uri,
+                arrayOf(CalendarContract.Events.CALENDAR_ID),
+                null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+            }
+        } catch (e: Exception) {
+            Log.w("CalendarManager", "查询事件所属日历失败：eventId=$eventId", e)
+            null
+        }
+    }
+
+    /** 先删除该事件已有 Reminders 行再插入一条，避免每次刷新堆积重复提醒行 */
+    private fun replaceReminder(eventId: Long) {
+        try {
+            context.contentResolver.delete(
+                CalendarContract.Reminders.CONTENT_URI,
+                "${CalendarContract.Reminders.EVENT_ID} = ?",
+                arrayOf(eventId.toString())
+            )
+        } catch (e: Exception) {
+            Log.w("CalendarManager", "删除旧日历提醒行失败：eventId=$eventId", e)
+        }
         try {
             val values = ContentValues().apply {
                 put(CalendarContract.Reminders.EVENT_ID, eventId)

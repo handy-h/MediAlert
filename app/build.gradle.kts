@@ -136,6 +136,8 @@ dependencies {
     // ML Kit 打包模型（离线条码识别 + 中文 OCR，不依赖 Google Play 服务）
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    // Tasks.await 直接使用，显式声明避免传递依赖变化时编译失败
+    implementation("com.google.android.gms:play-services-tasks:18.2.0")
 
     // 鍗曞厓娴嬭瘯渚濊禆 (JVM)
     testImplementation("junit:junit:4.13.2")

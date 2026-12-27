@@ -84,12 +84,14 @@ class MedicationViewModel @JvmOverloads constructor(
     private val _pendingCodeKey = MutableStateFlow<String?>(null)
     val pendingCodeKey: StateFlow<String?> = _pendingCodeKey.asStateFlow()
 
-    /** 扫码页识别完成：写入预填数据与包装码，添加页随后消费预填 */
+    /**
+     * 扫码页识别完成：写入预填数据与包装码，添加页随后消费预填。
+     * codeKey 总是以本次传入为准：传 null 表示本次没有扫到码，
+     * 必须清掉上一次残留的包装码，防止把新模板串绑到旧包装上。
+     */
     fun setPendingPrefill(data: PrefillData, codeKey: String?) {
         _pendingPrefill.value = data
-        if (codeKey != null) {
-            _pendingCodeKey.value = codeKey
-        }
+        _pendingCodeKey.value = codeKey
     }
 
     /** 仅记录扫到的包装码（未命中映射时），保存后绑定模板 */
@@ -197,11 +199,12 @@ class MedicationViewModel @JvmOverloads constructor(
         dailyDosage: Double,
         startDate: LocalDate?
     ) {
-        // 同步捕获待绑定的包装码并立即清空，防止保存异步执行期间
-        // 用户又扫了别的包装或放弃添加，导致模板串绑到错误的码上
-        val codeKeyToRemember = _pendingCodeKey.value
-        _pendingCodeKey.value = null
+        // 包装码的捕获与清空都放在 launchWrite 块内：忙碌锁抢不到时
+        // launchWrite 直接返回，包装码保留待用户重试；保存失败同样保留，
+        // 只有保存成功后才清空。旧实现同步捕获并清空，抢锁失败/保存
+        // 失败都会把绑定关系弄丢。
         launchWrite("addMedication") {
+            val codeKeyToRemember = _pendingCodeKey.value
             val medication = Medication(
                 genericName = genericName,
                 brandName = brandName,
@@ -216,6 +219,8 @@ class MedicationViewModel @JvmOverloads constructor(
                 startDate = startDate
             )
             val id = repository.addMedication(medication)
+            // 保存成功后才清空待绑定包装码（失败走异常路径，保留待重试）
+            _pendingCodeKey.value = null
             val savedMedication = repository.getMedicationById(id) ?: return@launchWrite
 
             // 扫码录入时把确认后的模板与包装码绑定，下次扫同类包装直接预填。

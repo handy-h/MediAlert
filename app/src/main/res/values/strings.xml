@@ -227,6 +227,8 @@
         <item>丸</item>
         <item>瓶</item>
         <item>贴</item>
+        <item>枚</item>
+        <item>板</item>
         <item>ml</item>
         <item>g</item>
         <item>mg</item>
@@ -285,4 +287,7 @@
     <string name="scan_ocr_summary_package">包装：%1$s</string>
     <string name="scan_ocr_not_recognized">未识别</string>
     <string name="scan_ocr_raw_lines_title">原始识别文本（诊断用）</string>
+    <string name="scan_code_lookup_failed">查询本地记录失败，请重新对准条码重试</string>
+    <string name="scan_camera_permission_open_settings">去系统设置开启相机权限</string>
+    <string name="scan_camera_retry">重试打开相机</string>
 </resources>

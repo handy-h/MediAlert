@@ -29,22 +29,38 @@ class PackageCodeParserTest {
     }
 
     @Test
-    fun `EAN13校验位错误落到RAW兜底`() {
-        // 末位校验码改错，不应误认为商品条码
-        assertEquals("RAW:6955206300032", PackageCodeParser.parse("6955206300032"))
+    fun `UPC-A校验通过补0转GTIN13`() {
+        assertEquals("GTIN:0036000291452", PackageCodeParser.parse("036000291452"))
     }
 
     @Test
-    fun `非8开头的20位数字不按追溯码处理`() {
+    fun `UPC-A校验位错误返回null`() {
+        assertNull(PackageCodeParser.parse("036000291453"))
+    }
+
+    @Test
+    fun `EAN13校验位错误返回null`() {
+        // 末位校验码改错，不应误认为商品条码，也不再做 RAW 兜底绑定
+        assertNull(PackageCodeParser.parse("6955206300032"))
+    }
+
+    @Test
+    fun `非8开头的20位数字返回null`() {
         val code = "9" + "1".repeat(19)
-        assertEquals("RAW:$code", PackageCodeParser.parse(code))
+        assertNull(PackageCodeParser.parse(code))
     }
 
     @Test
-    fun `未知文本走RAW兜底并限长`() {
-        assertEquals("RAW:HELLO-123", PackageCodeParser.parse("  HELLO-123  "))
-        val longText = "A".repeat(100)
-        assertEquals("RAW:" + "A".repeat(64), PackageCodeParser.parse(longText))
+    fun `未知文本返回null不做RAW兜底`() {
+        assertNull(PackageCodeParser.parse("  HELLO-123  "))
+        assertNull(PackageCodeParser.parse("A".repeat(100)))
+        assertNull(PackageCodeParser.parse("https://example.com/product/123"))
+    }
+
+    @Test
+    fun `全角数字不按条码处理`() {
+        // Char.isDigit() 会放行全角数字，必须限定 ASCII
+        assertNull(PackageCodeParser.parse("６９５５２０６３０００３１"))
     }
 
     @Test

@@ -61,16 +61,45 @@ class MedicationRepository(
      */
     suspend fun updateMedication(medication: Medication) {
         validate(medication)
-        val existing = medicationDao.getById(medication.id)
-            ?: throw IllegalArgumentException("药品不存在，无法更新：id=${medication.id}")
-        medicationDao.update(
-            medication.copy(
-                createdAt = existing.createdAt,
-                calendarEventId = existing.calendarEventId,
-                isActive = existing.isActive
+        transactionRunner {
+            val existing = medicationDao.getById(medication.id)
+                ?: throw IllegalArgumentException("药品不存在，无法更新：id=${medication.id}")
+            medicationDao.update(
+                medication.copy(
+                    createdAt = existing.createdAt,
+                    calendarEventId = existing.calendarEventId,
+                    isActive = existing.isActive
+                )
             )
-        )
+            // 模板字段被编辑时，同步更新扫码映射，避免下次扫码预填过期模板
+            if (!existing.hasSameTemplateAs(medication)) {
+                packageCodeDao?.updateTemplateByOldTemplate(
+                    oldGenericName = existing.genericName,
+                    oldBrandName = existing.brandName,
+                    oldSpecification = existing.specification,
+                    oldPackageUnit = existing.packageUnit,
+                    oldDosageForm = existing.dosageForm,
+                    oldPackageSize = existing.packageSize,
+                    newGenericName = medication.genericName,
+                    newBrandName = medication.brandName,
+                    newSpecification = medication.specification,
+                    newPackageUnit = medication.packageUnit,
+                    newDosageForm = medication.dosageForm,
+                    newPackageSize = medication.packageSize,
+                    updatedAt = System.currentTimeMillis()
+                )
+            }
+        }
     }
+
+    /** 两个药品的扫码模板字段（通用名/商品名/规格/包装/剂型/每盒数量）是否一致 */
+    private fun Medication.hasSameTemplateAs(other: Medication): Boolean =
+        genericName == other.genericName &&
+            brandName == other.brandName &&
+            specification == other.specification &&
+            packageUnit == other.packageUnit &&
+            dosageForm == other.dosageForm &&
+            packageSize == other.packageSize
 
     /** 定向更新日历事件 ID（提醒管理专用，不触碰其他字段） */
     suspend fun updateCalendarEventId(id: Long, eventId: Long?) {
@@ -78,7 +107,20 @@ class MedicationRepository(
     }
 
     suspend fun deleteMedication(medication: Medication) {
-        medicationDao.delete(medication)
+        transactionRunner {
+            medicationDao.delete(medication)
+            // 同步删除匹配该模板的扫码映射，避免删药后扫码又预填旧模板。
+            // 注意：若另有一盒同模板药品仍在用，其映射也会被删，
+            // 下次扫码走 OCR/手动重新绑定即可，不影响库存数据。
+            packageCodeDao?.deleteByTemplate(
+                genericName = medication.genericName,
+                brandName = medication.brandName,
+                specification = medication.specification,
+                packageUnit = medication.packageUnit,
+                dosageForm = medication.dosageForm,
+                packageSize = medication.packageSize
+            )
+        }
     }
 
     /**

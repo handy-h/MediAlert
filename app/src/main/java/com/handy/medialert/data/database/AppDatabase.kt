@@ -120,7 +120,7 @@ val MIGRATION_3_4 = androidx.room.migration.Migration(3, 4) { database ->
     // 只建新表，不动现有表；列顺序与 PackageCode Entity 字段声明一致。
     // 注意：追溯码只存前 7 位药品标识码，完整 20 位不落库。
     database.execSQL("""
-        CREATE TABLE IF NOT EXISTS package_codes (
+        CREATE TABLE package_codes (
             codeKey TEXT NOT NULL PRIMARY KEY,
             genericName TEXT NOT NULL,
             brandName TEXT,

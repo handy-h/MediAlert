@@ -28,10 +28,10 @@ class AlertPlanTest {
                 isActive = isActive
             )
         } else {
-            // 已耗尽：库存 0，起点即耗尽日
+            // 已耗尽：真实库存 5、起点为耗尽日前 5 天（零库存属无效数据，不计划提醒）
             TestMedications.sample(
-                currentStock = 0.0,
-                startDate = depletionDate,
+                currentStock = 5.0,
+                startDate = depletionDate.minusDays(5),
                 isActive = isActive
             )
         }
@@ -146,6 +146,58 @@ class AlertPlanTest {
         val med = medDepletingOn(today.plusDays(10), isActive = false)
 
         assertTrue(AlertPlan.plan(med, noon).isEmpty())
+    }
+
+    @Test
+    fun `零库存不计划任何提醒`() {
+        // 零库存时耗尽日是回退值，不应发耗尽当天紧急提醒
+        val med = TestMedications.sample(currentStock = 0.0, startDate = today)
+
+        assertTrue(AlertPlan.plan(med, noon).isEmpty())
+        assertTrue(AlertPlan.plan(med, today.atTime(8, 0)).isEmpty())
+    }
+
+    @Test
+    fun `无效剂量数据不计划任何提醒`() {
+        val med = TestMedications.sample(currentStock = 30.0, dailyDosage = 0.0, startDate = today)
+
+        assertTrue(AlertPlan.plan(med, noon).isEmpty())
+    }
+
+    @Test
+    fun `已提醒阶段不再补发未来阶段正常计划`() {
+        // 耗尽日 3 天后，4day 已过且已提醒过：不再补发，其余未来阶段照常
+        val med = medDepletingOn(today.plusDays(3))
+
+        val plan = AlertPlan.plan(med, noon, alertedStages = setOf(AlertStage.FOUR_DAY))
+
+        assertEquals(
+            listOf(AlertStage.TWO_DAY, AlertStage.ONE_DAY, AlertStage.ZERO_DAY),
+            plan.map { it.stage }
+        )
+        assertTrue(plan.none { it.isCatchUp })
+    }
+
+    @Test
+    fun `最紧迫阶段已提醒时不倒序补发更早阶段`() {
+        // 明天耗尽、现在 15:00：1day 已提醒过，不再补发 2day/4day，只剩未来 0day
+        val med = medDepletingOn(today.plusDays(1))
+
+        val plan = AlertPlan.plan(
+            med, today.atTime(15, 0), alertedStages = setOf(AlertStage.ONE_DAY)
+        )
+
+        assertEquals(listOf(AlertStage.ZERO_DAY), plan.map { it.stage })
+        assertFalse(plan[0].isCatchUp)
+    }
+
+    @Test
+    fun `耗尽当天0day已提醒不再补发`() {
+        val med = medDepletingOn(today)
+
+        val plan = AlertPlan.plan(med, noon, alertedStages = setOf(AlertStage.ZERO_DAY))
+
+        assertTrue(plan.isEmpty())
     }
 
     @Test

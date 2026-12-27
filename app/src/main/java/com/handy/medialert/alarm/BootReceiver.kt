@@ -14,7 +14,7 @@ import kotlinx.coroutines.launch
 
 /**
  * 系统状态变化后的提醒自愈：
- * - 开机 / 时区变化 / 系统时间变化：刷新全部提醒（日历事件 + 闹钟），
+ * - 开机 / 时区变化 / 系统时间变化 / 应用更新后：刷新全部提醒（日历事件 + 闹钟），
  *   停用/已耗尽药品的旧提醒一并取消；
  * - 精确闹钟权限变化：只对账闹钟（权限授予后升级为精确，撤销后降级）。
  * 统一使用 Application 单例的 repository / reminderManager，避免多实例锁不互斥。
@@ -36,9 +36,7 @@ class BootReceiver : BroadcastReceiver() {
                 if (isExactAlarmChange) {
                     app.reminderManager.reconcileAlarms(medications)
                 } else {
-                    // 先恢复闹钟（快速恢复，不依赖日历权限）
-                    app.reminderManager.reconcileAlarms(medications)
-                    // 再刷新完整提醒（日历事件原地更新 + 闹钟）
+                    // 一次完整刷新同时恢复闹钟与日历事件，避免双重对账重复调度
                     val prefs = context.getSharedPreferences("medialert_prefs", Context.MODE_PRIVATE)
                     val calendarId = prefs.getLong("calendar_id", -1L).takeIf { it >= 0 }
                     app.reminderManager.refreshAllReminders(medications, calendarId)
@@ -59,7 +57,9 @@ class BootReceiver : BroadcastReceiver() {
         private val REFRESH_ACTIONS = setOf(
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_TIMEZONE_CHANGED,
-            Intent.ACTION_TIME_CHANGED
+            Intent.ACTION_TIME_CHANGED,
+            // 应用更新后闹钟可能被系统清除，同样需要自愈刷新
+            Intent.ACTION_MY_PACKAGE_REPLACED
         )
     }
 }
