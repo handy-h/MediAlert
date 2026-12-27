@@ -1,6 +1,12 @@
 package com.handy.medialert.ui.screens
 
 import android.Manifest
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,6 +26,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -50,6 +59,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
@@ -64,7 +74,10 @@ import com.handy.medialert.scan.PrefillData
 import com.handy.medialert.viewmodel.MedicationViewModel
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 扫码页模式：扫条码查本地映射，或拍照 OCR 提取字段 */
 private enum class ScanMode { BARCODE, OCR }
@@ -118,6 +131,8 @@ fun ScanEntryScreen(
     var cameraUnavailable by remember { mutableStateOf(false) }
     // OCR 已提取结果（再拍一面时在此基础上补空字段）
     var ocrResult by remember { mutableStateOf<PrefillData?>(null) }
+    // 最近一次拍照合并后的原始 OCR 行，页面下方展示供诊断反馈
+    var ocrRawLines by remember { mutableStateOf<List<String>>(emptyList()) }
     // 条码只处理一次，避免同一码反复触发查询/跳转
     val barcodeHandled = remember { AtomicBoolean(false) }
 
@@ -141,7 +156,12 @@ fun ScanEntryScreen(
     val textRecognizer = remember {
         TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
     }
-    val imageCapture = remember { ImageCapture.Builder().build() }
+    val imageCapture = remember {
+        ImageCapture.Builder()
+            // OCR 需要细笔画细节，优先画质而非快门速度
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .build()
+    }
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
 
     DisposableEffect(Unit) {
@@ -221,7 +241,9 @@ fun ScanEntryScreen(
         }, ContextCompat.getMainExecutor(context))
     }
 
-    // 拍照并 OCR：提取结果与已有结果合并（已有字段优先，新结果补空）
+    // 拍照并 OCR（双通道）：原图 + 对比度增强图各识别一次后合并行结果。
+    // 低对比白字（如浅灰底白字通用名）原图易漏检，增强通道把白字拉饱和、底色压暗补检。
+    // 提取结果与已有结果合并（已有字段优先，新结果补空）。
     fun takePhotoAndRecognize() {
         if (isProcessing) return
         isProcessing = true
@@ -230,26 +252,60 @@ fun ScanEntryScreen(
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureSuccess(imageProxy: ImageProxy) {
-                    val mediaImage = imageProxy.image
-                    if (mediaImage == null) {
-                        imageProxy.close()
-                        isProcessing = false
-                        statusMessageRes = R.string.scan_ocr_no_result
-                        return
-                    }
-                    val inputImage = InputImage.fromMediaImage(
-                        mediaImage,
-                        imageProxy.imageInfo.rotationDegrees
-                    )
-                    textRecognizer.process(inputImage)
-                        .addOnSuccessListener { result ->
-                            val lines = result.textBlocks.flatMap { it.lines }.map { line ->
-                                OcrLine(
-                                    text = line.text,
-                                    heightPx = line.boundingBox?.height() ?: 0
-                                )
+                    scope.launch {
+                        var originalBitmap: Bitmap? = null
+                        var enhancedBitmap: Bitmap? = null
+                        var proxyClosed = false
+                        try {
+                            val rotationDegrees = imageProxy.imageInfo.rotationDegrees
+                            // toBitmap 为 ImageProxy 成员方法；转换后即可关闭 proxy 释放相机缓冲
+                            val original = withContext(Dispatchers.Default) {
+                                rotateAndCapBitmap(imageProxy.toBitmap(), rotationDegrees)
                             }
-                            val extracted = OcrFieldExtractor.extract(lines)
+                            originalBitmap = original
+                            imageProxy.close()
+                            proxyClosed = true
+                            // 增强失败不影响原图通道
+                            enhancedBitmap = runCatching {
+                                withContext(Dispatchers.Default) {
+                                    contrastEnhancedBitmap(original)
+                                }
+                            }.onFailure {
+                                if (it is CancellationException) throw it
+                            }.getOrNull()
+
+                            val channelLines = mutableListOf<OcrLine>()
+                            var anyChannelSucceeded = false
+                            for (bitmap in listOfNotNull(originalBitmap, enhancedBitmap)) {
+                                // 任一通道失败不影响另一通道；都失败才报无结果
+                                val result = runCatching {
+                                    withContext(Dispatchers.Default) {
+                                        Tasks.await(
+                                            textRecognizer.process(
+                                                InputImage.fromBitmap(bitmap, 0)
+                                            )
+                                        )
+                                    }
+                                }.onFailure {
+                                    if (it is CancellationException) throw it
+                                }.getOrNull() ?: continue
+                                anyChannelSucceeded = true
+                                channelLines += result.textBlocks.flatMap { it.lines }
+                                    .map { line ->
+                                        OcrLine(
+                                            text = line.text,
+                                            heightPx = line.boundingBox?.height() ?: 0
+                                        )
+                                    }
+                            }
+
+                            if (!anyChannelSucceeded) {
+                                statusMessageRes = R.string.scan_ocr_no_result
+                                return@launch
+                            }
+                            val mergedLines = mergeOcrLines(channelLines)
+                            ocrRawLines = mergedLines.map { it.text }
+                            val extracted = OcrFieldExtractor.extract(mergedLines)
                             val merged = ocrResult?.mergedWith(extracted) ?: extracted
                             if (merged.isEmpty) {
                                 statusMessageRes = R.string.scan_ocr_no_result
@@ -257,14 +313,18 @@ fun ScanEntryScreen(
                                 ocrResult = merged
                                 statusMessageRes = R.string.scan_ocr_partial_hint
                             }
-                        }
-                        .addOnFailureListener {
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
                             statusMessageRes = R.string.scan_ocr_no_result
-                        }
-                        .addOnCompleteListener {
-                            imageProxy.close()
+                        } finally {
+                            if (!proxyClosed) imageProxy.close()
+                            originalBitmap?.recycle()
+                            enhancedBitmap?.recycle()
+                            // 两通道都完成（或异常兜底）后才复位
                             isProcessing = false
                         }
+                    }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
@@ -406,8 +466,139 @@ fun ScanEntryScreen(
                         Text(stringResource(R.string.scan_use_result))
                     }
                 }
+                // 已提取字段摘要 + 原始 OCR 行，方便核对与反馈诊断
+                ocrResult?.let { result ->
+                    val notRecognized = stringResource(R.string.scan_ocr_not_recognized)
+                    val packageSummary = listOfNotNull(
+                        result.packageUnit,
+                        result.packageSize?.let { size ->
+                            if (size % 1.0 == 0.0) size.toInt().toString()
+                            else size.toString()
+                        },
+                        result.dosageForm
+                    ).joinToString(" ").ifEmpty { notRecognized }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        stringResource(R.string.scan_ocr_summary_title),
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        stringResource(
+                            R.string.scan_ocr_summary_generic,
+                            result.genericName ?: notRecognized
+                        ),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        stringResource(
+                            R.string.scan_ocr_summary_brand,
+                            result.brandName ?: notRecognized
+                        ),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        stringResource(
+                            R.string.scan_ocr_summary_specification,
+                            result.specification ?: notRecognized
+                        ),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        stringResource(
+                            R.string.scan_ocr_summary_package,
+                            packageSummary
+                        ),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                if (ocrRawLines.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        stringResource(R.string.scan_ocr_raw_lines_title),
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 120.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        ocrRawLines.forEach { line ->
+                            Text(line, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
             }
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
+}
+
+/** OCR 双通道合并：按去空白文本去重，保留字高较大者，顺序以首次出现为准。 */
+private fun mergeOcrLines(lines: List<OcrLine>): List<OcrLine> {
+    val byText = LinkedHashMap<String, OcrLine>()
+    for (line in lines) {
+        val key = line.text.replace(Regex("\\s+"), "")
+        if (key.isEmpty()) continue
+        val existing = byText[key]
+        if (existing == null || line.heightPx > existing.heightPx) {
+            byText[key] = line
+        }
+    }
+    return byText.values.toList()
+}
+
+/**
+ * 按 [rotationDegrees] 旋转校正拍照 Bitmap，并把长边上限压到 3000px：
+ * 高像素原图双通道各持一份 Bitmap 内存过高，OCR 也用不上更高分辨率。
+ * 入参 Bitmap 的所有权转移给本函数，中间产物在此回收。
+ */
+private fun rotateAndCapBitmap(source: Bitmap, rotationDegrees: Int): Bitmap {
+    var bitmap = source
+    if (rotationDegrees != 0) {
+        val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
+        val rotated = Bitmap.createBitmap(
+            bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true
+        )
+        if (rotated !== bitmap) bitmap.recycle()
+        bitmap = rotated
+    }
+    val maxEdge = maxOf(bitmap.width, bitmap.height)
+    if (maxEdge > 3000) {
+        val scale = 3000f / maxEdge
+        val scaled = Bitmap.createScaledBitmap(
+            bitmap,
+            (bitmap.width * scale).toInt().coerceAtLeast(1),
+            (bitmap.height * scale).toInt().coerceAtLeast(1),
+            true
+        )
+        if (scaled !== bitmap) bitmap.recycle()
+        bitmap = scaled
+    }
+    return bitmap
+}
+
+/**
+ * 对比度增强通道：转灰度后强对比拉伸（以 160 为中点、斜率 3 钳制映射），
+ * 让低对比白字饱和、浅灰底压暗，补检原图漏掉的细笔画行。
+ * 返回新 Bitmap，入参不回收（原图通道还要用）。
+ */
+private fun contrastEnhancedBitmap(source: Bitmap): Bitmap {
+    val slope = 3f
+    val offset = 160f - slope * 160f // 映射：out = slope * (lum - 160) + 160
+    // 灰度亮度系数 0.299/0.587/0.114 乘斜率，R/G/B 三行相同
+    val matrix = ColorMatrix(
+        floatArrayOf(
+            slope * 0.299f, slope * 0.587f, slope * 0.114f, 0f, offset,
+            slope * 0.299f, slope * 0.587f, slope * 0.114f, 0f, offset,
+            slope * 0.299f, slope * 0.587f, slope * 0.114f, 0f, offset,
+            0f, 0f, 0f, 1f, 0f
+        )
+    )
+    val enhanced = Bitmap.createBitmap(
+        source.width, source.height, Bitmap.Config.ARGB_8888
+    )
+    val paint = Paint().apply { colorFilter = ColorMatrixColorFilter(matrix) }
+    Canvas(enhanced).drawBitmap(source, 0f, 0f, paint)
+    return enhanced
 }

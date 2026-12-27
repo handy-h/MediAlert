@@ -104,4 +104,75 @@ class OcrFieldExtractorTest {
     fun `空输入返回空结果`() {
         assertTrue(OcrFieldExtractor.extract(emptyList()).isEmpty)
     }
+
+    @Test
+    fun `胶囊误读为胶襄时纠正通用名`() {
+        // 真机场景：浅灰底白字通用名细笔画被误读，商品名与包装数量正常
+        val result = OcrFieldExtractor.extract(
+            listOf(
+                OcrLine("多烯磷脂酰胆碱胶襄", 120),
+                OcrLine("易善复", 80),
+                OcrLine("36粒", 40)
+            )
+        )
+        assertEquals("多烯磷脂酰胆碱胶囊", result.genericName)
+        assertEquals("易善复", result.brandName)
+        assertEquals("粒", result.dosageForm)
+        assertEquals(36.0, result.packageSize!!, 0.0)
+    }
+
+    @Test
+    fun `滴眼液误读为滴眼夜时纠正通用名`() {
+        val result = OcrFieldExtractor.extract(
+            listOf(
+                OcrLine("玻璃酸钠滴眼夜", 110),
+                OcrLine("联邦亮晶晶", 60),
+                OcrLine("10支装", 70)
+            )
+        )
+        assertEquals("玻璃酸钠滴眼液", result.genericName)
+        assertEquals("支", result.dosageForm)
+    }
+
+    @Test
+    fun `颗粒剂后缀不被颗粒截断`() {
+        val result = OcrFieldExtractor.extract(
+            listOf(
+                OcrLine("小儿氨酚黄那敏颗粒剂", 100),
+                OcrLine("10袋装", 50)
+            )
+        )
+        assertEquals("小儿氨酚黄那敏颗粒剂", result.genericName)
+        assertEquals("袋", result.dosageForm)
+        assertEquals(10.0, result.packageSize!!, 0.0)
+    }
+
+    @Test
+    fun `无剂型后缀时兜底取字高最大纯中文长行`() {
+        val result = OcrFieldExtractor.extract(
+            listOf(
+                OcrLine("多烯磷脂酰胆碱", 120),
+                OcrLine("易善复", 80),
+                OcrLine("36粒", 40),
+                OcrLine("植物提取肝脏保护", 50)
+            )
+        )
+        assertEquals("多烯磷脂酰胆碱", result.genericName)
+        assertEquals("易善复", result.brandName)
+        assertEquals(36.0, result.packageSize!!, 0.0)
+    }
+
+    @Test
+    fun `宣传语不被兜底选为通用名`() {
+        val result = OcrFieldExtractor.extract(
+            listOf(
+                OcrLine("植物提取肝脏保护", 120),
+                OcrLine("易善复", 80),
+                OcrLine("36粒", 40)
+            )
+        )
+        assertNull(result.genericName)
+        assertEquals("易善复", result.brandName)
+        assertEquals(36.0, result.packageSize!!, 0.0)
+    }
 }

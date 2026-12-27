@@ -14,28 +14,47 @@ data class OcrLine(
  */
 object OcrFieldExtractor {
 
-    /** 剂型后缀 → 计数单位。按后缀长度降序匹配，避免「滴眼液」被「液」类短后缀截断。 */
-    private val DOSAGE_SUFFIXES: List<Pair<String, String>> = listOf(
-        "滴眼液" to "支",
-        "口服液" to "支",
-        "注射液" to "支",
-        "喷雾剂" to "瓶",
-        "胶囊" to "粒",
-        "颗粒" to "袋",
-        "软膏" to "支",
-        "眼膏" to "支",
-        "贴膏" to "贴",
-        "片剂" to "片",
-        "丸" to "丸",
-        "散" to "袋",
-        "片" to "片"
+    /**
+     * 剂型后缀规则：[recognized] 为 OCR 识别到的后缀（含常见误读变体），
+     * [correct] 为纠正后的正确剂型名，[unit] 为计数单位。
+     * 按后缀长度降序匹配，避免「滴眼液」被「液」类短后缀截断，
+     * 也避免「颗粒剂」先被「颗粒」截断。
+     * 误读变体来自真机反馈：低对比白字（如浅灰底白字通用名）细笔画易被误读。
+     */
+    private data class DosageSuffix(
+        val recognized: String,
+        val correct: String,
+        val unit: String
+    )
+
+    private val DOSAGE_SUFFIXES: List<DosageSuffix> = listOf(
+        DosageSuffix("滴眼液", "滴眼液", "支"),
+        DosageSuffix("滴眼夜", "滴眼液", "支"),
+        DosageSuffix("口服液", "口服液", "支"),
+        DosageSuffix("口服夜", "口服液", "支"),
+        DosageSuffix("注射液", "注射液", "支"),
+        DosageSuffix("喷雾剂", "喷雾剂", "瓶"),
+        DosageSuffix("颗粒剂", "颗粒剂", "袋"),
+        DosageSuffix("胶囊", "胶囊", "粒"),
+        DosageSuffix("胶襄", "胶囊", "粒"),
+        DosageSuffix("胶褒", "胶囊", "粒"),
+        DosageSuffix("颗粒", "颗粒", "袋"),
+        DosageSuffix("软膏", "软膏", "支"),
+        DosageSuffix("眼膏", "眼膏", "支"),
+        DosageSuffix("贴膏", "贴膏", "贴"),
+        DosageSuffix("片剂", "片剂", "片"),
+        DosageSuffix("丸", "丸", "丸"),
+        DosageSuffix("散", "散", "袋"),
+        DosageSuffix("片", "片", "片")
     )
 
     /** 商品名候选排除关键词：说明书小标题、企业信息、宣传语等 */
     private val BRAND_EXCLUDE_KEYWORDS = listOf(
         "适应", "用法", "用量", "注意", "企业", "公司", "有限", "制药", "医药",
         "集团", "植物", "提取", "肝脏", "保护", "外用", "处方", "评价",
-        "规格", "包装", "贮藏", "有效期", "批准", "国药准字", "OTC", "otc"
+        "规格", "包装", "贮藏", "有效期", "批准", "国药准字", "OTC", "otc",
+        // 说明书套话与适应症表述，防通用名兜底误选
+        "说明", "阅读", "用于", "缓解", "症状", "治疗"
     )
 
     /** 通用名候选排除关键词：带这些词的行是说明文字，不是药名 */
@@ -59,7 +78,11 @@ object OcrFieldExtractor {
             .filter { it.text.isNotEmpty() }
         if (cleaned.isEmpty()) return PrefillData()
 
-        val (genericName, suffixDosageForm) = extractGenericName(cleaned)
+        val (suffixGenericName, suffixDosageForm) = extractGenericName(cleaned)
+        // 后缀法没找到时兜底：取字高最大的纯中文长行（排除宣传语与商品名短行），
+        // 候选仍须用户在表单里确认，宁可多给一个可改的候选也不要整项空白
+        val genericName = suffixGenericName
+            ?: extractGenericNameFallback(cleaned, extractBrandName(cleaned, null))
         val specification = extractSpecification(cleaned)
         val (packageSize, packageDosageForm) = extractPackage(cleaned)
         val brandName = extractBrandName(cleaned, genericName)
@@ -79,25 +102,50 @@ object OcrFieldExtractor {
     /**
      * 通用名：含剂型后缀、长度适中的行，取字高最大者。
      * 截取到后缀结尾为止，兼容「玻璃酸钠滴眼液10支装」这类同行混排。
+     * 后缀为误读变体时纠正为正确剂型名（如「…胶襄」→「…胶囊」）。
      * @return 通用名与由后缀推导的计数单位
      */
     private fun extractGenericName(lines: List<OcrLine>): Pair<String?, String?> {
         var best: Triple<String, String, Int>? = null // 通用名、计数单位、字高
         for (line in lines) {
             if (GENERIC_EXCLUDE_KEYWORDS.any { line.text.contains(it) }) continue
-            for ((suffix, unit) in DOSAGE_SUFFIXES) {
-                val index = line.text.indexOf(suffix)
+            for (suffix in DOSAGE_SUFFIXES) {
+                val index = line.text.indexOf(suffix.recognized)
                 if (index < 2) continue // 后缀前至少 2 个字，如「感冒片」
-                val candidate = line.text.substring(0, index + suffix.length)
-                    .trimStart { !it.isChineseChar() }
+                val candidate = line.text.substring(0, index)
+                    .trimStart { !it.isChineseChar() } + suffix.correct
                 if (candidate.length !in 3..30) continue
                 if (best == null || line.heightPx > best.third) {
-                    best = Triple(candidate, unit, line.heightPx)
+                    best = Triple(candidate, suffix.unit, line.heightPx)
                 }
                 break // 每行只按最长匹配的后缀判定一次
             }
         }
         return best?.first to best?.second
+    }
+
+    /**
+     * 通用名兜底：后缀法未命中时（如低对比白字整行漏读剂型后缀），
+     * 取字高最大、5–20 个汉字、纯中文、不含排除关键词的行。
+     * 优先 7 字以上长行；5–6 字行与商品名长度重叠，须排除商品名候选行再取。
+     * 长度上限挡住适应症长句，排除词挡住「植物提取肝脏保护」类宣传语。
+     */
+    private fun extractGenericNameFallback(
+        lines: List<OcrLine>,
+        brandCandidate: String?
+    ): String? {
+        val excludeKeywords = GENERIC_EXCLUDE_KEYWORDS + BRAND_EXCLUDE_KEYWORDS
+        val candidates = lines.filter { line ->
+            line.text.length in 5..20 &&
+                line.text.all { it.isChineseChar() } &&
+                excludeKeywords.none { line.text.contains(it) }
+        }
+        return candidates
+            .filter { it.text.length >= 7 }
+            .maxByOrNull { it.heightPx }?.text
+            ?: candidates
+                .filter { it.text != brandCandidate }
+                .maxByOrNull { it.heightPx }?.text
     }
 
     /** 规格：优先「规格：xxx」，其次浓度规格，最后独立剂量值 */
@@ -151,7 +199,7 @@ object OcrFieldExtractor {
                     line.text != genericName &&
                     BRAND_EXCLUDE_KEYWORDS.none { line.text.contains(it) } &&
                     // 含剂型后缀的短行更像通用名残片，不是商品名
-                    DOSAGE_SUFFIXES.none { line.text.endsWith(it.first) }
+                    DOSAGE_SUFFIXES.none { line.text.endsWith(it.recognized) }
             }
             .maxByOrNull { it.heightPx }
             ?.text

@@ -267,4 +267,11 @@
     <string name="scan_camera_permission_grant">Grant permission</string>
     <string name="scan_prefill_applied">Prefilled from scan/OCR result. Please verify before saving.</string>
     <string name="scan_camera_unavailable">Camera unavailable. Please go back and fill in manually.</string>
+    <string name="scan_ocr_summary_title">Extracted fields</string>
+    <string name="scan_ocr_summary_generic">Generic name: %1$s</string>
+    <string name="scan_ocr_summary_brand">Brand name: %1$s</string>
+    <string name="scan_ocr_summary_specification">Specification: %1$s</string>
+    <string name="scan_ocr_summary_package">Package: %1$s</string>
+    <string name="scan_ocr_not_recognized">Not recognized</string>
+    <string name="scan_ocr_raw_lines_title">Raw OCR text (for diagnostics)</string>
 </resources>

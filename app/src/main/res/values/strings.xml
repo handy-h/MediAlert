@@ -271,4 +271,11 @@
     <string name="scan_camera_permission_grant">授予权限</string>
     <string name="scan_prefill_applied">已根据扫码/识别结果预填，请核对后再保存</string>
     <string name="scan_camera_unavailable">相机不可用，请返回手动填写</string>
+    <string name="scan_ocr_summary_title">已提取字段</string>
+    <string name="scan_ocr_summary_generic">通用名：%1$s</string>
+    <string name="scan_ocr_summary_brand">商品名：%1$s</string>
+    <string name="scan_ocr_summary_specification">规格：%1$s</string>
+    <string name="scan_ocr_summary_package">包装：%1$s</string>
+    <string name="scan_ocr_not_recognized">未识别</string>
+    <string name="scan_ocr_raw_lines_title">原始识别文本（诊断用）</string>
 </resources>
