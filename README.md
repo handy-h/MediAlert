@@ -8,12 +8,19 @@
 
 ### 药品管理
 - 记录药品通用名、商品名、规格、包装信息
-- 支持多种包装单位（盒/支/瓶/板）和剂型（片/粒/支/ml/g/mg）
+- 支持多种包装单位（盒/支/瓶/板）和剂型（片/粒/支/袋/丸/瓶/贴/枚/板/ml/g/mg）
 - 支持停用/重新启用药品
+
+### 扫码与拍照录入（本地记忆 + OCR）
+- **扫码录入**：扫描药盒上的药品追溯码（Code 128）或商品条码（EAN-13/UPC-A），命中本地映射后自动预填通用名、商品名、规格、包装单位、剂型与每盒数量
+- **本地记忆**：首次录入保存后，包装码与药品模板在本机绑定，下次扫同类包装直接预填；追溯码只保存前7位药品标识码，完整追溯码不落库
+- **拍照识别**：端侧中文 OCR（原图+对比度增强双通道）提取通用名、商品名、规格与包装数量，可再拍一面补齐；识别结果只作预填，必须经用户确认后保存
+- 全程离线、无网络权限，照片不保存不上传；不记录批号与有效期
 
 ### 库存管理
 - 支持"3盒+6片"混合输入，自动折算为总剂量
 - 补货（采购）、提前消耗（丢失）操作，支持备注原因
+- 补货时可选择耗尽日期计算起点：从补充日重新计算，或沿用原消耗起点继续推算，弹窗实时预览补充后预计耗尽日期
 - 库存日志记录每次变动
 
 ### 用药频率
@@ -49,6 +56,7 @@
 | SCHEDULE_EXACT_ALARM | 设置精确闹钟（Android 12+） |
 | POST_NOTIFICATIONS | 显示提醒通知（Android 13+） |
 | RECEIVE_BOOT_COMPLETED | 开机重新注册闹钟 |
+| CAMERA | 扫码与拍照识别药盒（可选，拒绝后仍可手动录入） |
 
 ## 技术栈
 
@@ -56,7 +64,8 @@
 - **UI**：Jetpack Compose + Material 3
 - **数据库**：Room（含 Migration）
 - **架构**：MVVM（ViewModel + StateFlow + Repository）
-- **提醒**：AlarmManager + 系统日历 ContentProvider
+- **提醒**：AlarmManager 分级递进通知 + 系统日历 ContentProvider
+- **扫码/OCR**：CameraX + ML Kit 端侧条码识别与中文文字识别（打包模型，离线可用）
 - **导航**：Navigation Compose
 - **CSV**：OpenCSV
 
@@ -72,8 +81,9 @@ app/src/main/java/com/handy/medialert/
 ├── alarm/               # AlertPlan（分级提醒计划）、AlarmScheduler、AlarmReceiver、BootReceiver
 ├── calendar/            # CalendarManager（系统日历 CRUD）
 ├── reminder/            # ReminderManager（协调闹钟+日历）
+├── scan/                # PackageCodeParser、OcrFieldExtractor、PrefillData（扫码/OCR 提取）
 ├── ui/
-│   ├── screens/         # 页面（列表/添加/编辑/停用/合并提醒/设置）
+│   ├── screens/         # 页面（列表/添加/编辑/停用/合并提醒/设置/扫码录入）
 │   ├── components/      # 复用组件（MedicationCard、StockInputDialog 等）
 │   └── theme/           # Material3 主题配色
 ├── viewmodel/           # MedicationViewModel（CSV 导入导出）
@@ -84,7 +94,7 @@ app/src/main/java/com/handy/medialert/
 ## 开发环境
 
 - **JDK 17**（JBR 21 与 Android SDK platform jar 不兼容）
-- **Android SDK**：compileSdk 34，minSdk 26
+- **Android SDK**：compileSdk 37，targetSdk 37，minSdk 26
 - **Gradle**：9.5.0（wrapper）
 
 首次构建前，确认 `JAVA_HOME` 指向 JDK 17。如遇 Room/KSP 编译时 tmpdir 权限错误，参考 `gradle.properties` 中的注释配置临时目录。
@@ -119,8 +129,8 @@ Windows 下使用 `gradlew.bat` 替代 `./gradlew`。
 2. 打 tag 并推送到 GitHub（只推 tag 即可触发）：
 
    ```bash
-   git tag v1.2.2
-   git push github v1.2.2
+   git tag v1.3.0
+   git push github v1.3.0
    ```
 
 3. 在仓库 Actions 页面看流水线，完成后在 Releases 页面下载 arm64 APK 安装。
@@ -140,7 +150,7 @@ Windows 下使用 `gradlew.bat` 替代 `./gradlew`。
 
 | 类型 | 位置 | 覆盖内容 |
 |------|------|----------|
-| JVM 单元测试 | `app/src/test/` | Medication 实体逻辑、TypeConverter、Repository |
+| JVM 单元测试 | `app/src/test/` | Medication 实体逻辑、TypeConverter、Repository、提醒计划、扫码解析与 OCR 字段提取 |
 | Instrumented 测试 | `app/src/androidTest/` | DAO 操作、外键级联、闹钟调度 |
 
 测试框架：JUnit 4 + MockK + kotlinx-coroutines-test
