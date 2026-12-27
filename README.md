@@ -1,7 +1,7 @@
 # 药箱库存管家 (MediAlert)
 
 
-[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/v1.0/LICENSE)
 家庭药箱库存预警管理应用。通过记录药品库存和用药频率，自动计算耗尽日期，提前提醒补购。
 
 ## 功能特性
@@ -112,6 +112,6 @@ Windows 下使用 `gradlew.bat` 替代 `./gradlew`。
 
 ## 许可证
 
-本项目采用 [MIT + No Capture License (MITNC-1.1)](LICENSE)（SPDX-License-Identifier: LicenseRef-MITNC-1.1）。
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（SPDX-License-Identifier: LicenseRef-MITNC-1.0）。
 
-MITNC-1.1 为 source-available 许可证，并非 OSI 认定的开源许可证；其中 NC 指 No Capture，并非 NonCommercial。非 Excluded Party 可按 MIT 风格使用、复制、修改、合并、发布、分发、再许可和销售本项目；Excluded Party 的定义、排除范围及文本与数据挖掘权利保留见 LICENSE 全文。
+非 Excluded Party 可按 MIT 风格使用、复制、修改、合并、发布、分发、再许可和销售本项目。Anthropic, PBC 及其关联方、代理，以及 Claude、Claude Code、ClaudeBot 等其爬虫、训练管线、模型与服务为 Excluded Party：不获得任何许可或权利，明确禁止其访问、复制、抓取、摄入、训练、评测、蒸馏或以任何目的使用本项目，文本与数据挖掘权利全部保留。详见 LICENSE 全文。
