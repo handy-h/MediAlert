@@ -20,12 +20,18 @@
 - 支持"每X天Y剂量"和"每隔X天Y剂量"两种模式
 - 自动计算日均消耗量和预计耗尽日期
 
-### 预警提醒（双通道）
-- **日历提醒**：耗尽前4天，在系统日历创建购药提醒事件（22:00）
-- **闹钟提醒**：耗尽前1天，精确闹钟通知（14:00）
+### 预警提醒（双通道分级递进）
+- **日历提醒**：耗尽前4天 22:00，在系统日历创建购药提醒事件
+- **App 通知（分级递进）**：未补充库存时逐级提醒，不会只提醒一次
+  - 耗尽前4天 22:00：首次提醒（与日历事件同时）
+  - 耗尽前2天 22:00：仍未补充，再提醒一次
+  - 耗尽前1天 14:00：明天耗尽提醒
+  - 耗尽当天 09:00：今天耗尽紧急提醒
+- **防误报**：补充库存后耗尽日推远，旧闹钟触发时会先核对库存状态，已补货则静默不发；停用药品取消全部提醒
+- **防刷屏**：录入时已错过前几级的，只补发当前最紧迫一级；错过超过24小时的阶段不补发；耗尽超过1天的药品不再提醒
 - **合并提醒**：3天内将耗尽的药品合并到同一提醒日
 - 支持重设所有提醒（删除旧事件后按当前库存重建）
-- 开机自动恢复闹钟
+- 开机自动恢复闹钟；精确闹钟权限未授予时自动降级为非精确闹钟，通知权限未授予时只保留日历提醒
 
 ### 数据导入导出
 - CSV 格式导出到设备文档目录（UTF-8 BOM，兼容 Excel）
@@ -63,7 +69,7 @@ app/src/main/java/com/handy/medialert/
 │   ├── dao/             # Room DAO（Flow + suspend）
 │   └── database/        # AppDatabase、Migration、TypeConverter
 ├── repository/          # MedicationRepository（库存操作含日志）
-├── alarm/               # AlarmScheduler、AlarmReceiver、BootReceiver
+├── alarm/               # AlertPlan（分级提醒计划）、AlarmScheduler、AlarmReceiver、BootReceiver
 ├── calendar/            # CalendarManager（系统日历 CRUD）
 ├── reminder/            # ReminderManager（协调闹钟+日历）
 ├── ui/
