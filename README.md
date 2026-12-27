@@ -101,6 +101,35 @@ adb install app/build/outputs/apk/debug/app-debug.apk
 
 Windows 下使用 `gradlew.bat` 替代 `./gradlew`。
 
+## 发布（GitHub Actions 自动打包 arm64 APK）
+
+推送 `vX.Y.Z` 格式的 tag 到 GitHub 后，`.github/workflows/release.yml` 会自动：
+校验版本 → 运行单元测试 → 编译签名 **arm64-v8a** release APK（及 universal AAB）→
+验证签名与 ABI → 创建 GitHub Release 并上传 `MediAlert-vX.Y.Z-arm64-v8a.apk` 与校验和。
+
+发版步骤：
+
+1. 在 `app/build.gradle.kts` 中把 `versionName` 改为新版本（必须与 tag 一致），并递增 `versionCode`，提交并推送到 GitHub `main`。
+2. 打 tag 并推送到 GitHub（只推 tag 即可触发）：
+
+   ```bash
+   git tag v1.2.2
+   git push github v1.2.2
+   ```
+
+3. 在仓库 Actions 页面看流水线，完成后在 Releases 页面下载 arm64 APK 安装。
+
+签名依赖仓库 Secrets：`RELEASE_SIGNING_KEY`（`app/release.jks` 的 Base64）、
+`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD`、`RELEASE_STORE_PASSWORD`，配置方法见 `.github/SECRETS.md`。
+缺少任一 Secret 时流水线会直接失败，不会产出无法安装的未签名包。
+也可以在 Actions 页面手动触发 Release 工作流并填写版本号（同样要求与 `versionName` 一致）。
+
+本地手动打包 arm64 APK（无签名密钥时为未签名包）：
+
+```bash
+./gradlew assembleRelease -PtargetAbi=arm64-v8a
+```
+
 ## 测试
 
 | 类型 | 位置 | 覆盖内容 |

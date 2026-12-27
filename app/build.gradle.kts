@@ -13,6 +13,18 @@ kotlin {
     )
 }
 
+// CI 通过 -PtargetAbi=arm64-v8a 只打包指定 ABI 的 APK；本地不传该属性时保持 universal。
+val targetAbi = providers.gradleProperty("targetAbi").orNull?.trim()?.takeIf { it.isNotEmpty() }
+
+// Release 签名：CI 将 RELEASE_SIGNING_KEY 解码为 app/release.jks 并注入密码环境变量时启用。
+// 本地没有密钥时 assembleRelease 仍可产出未签名包，debug 构建不受影响。
+val releaseKeystore = file("release.jks")
+val releaseStorePassword = System.getenv("RELEASE_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val releaseKeyAlias = System.getenv("RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword = System.getenv("RELEASE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val hasReleaseSigning = releaseKeystore.exists() &&
+    releaseStorePassword != null && releaseKeyAlias != null && releaseKeyPassword != null
+
 android {
     namespace = "com.handy.medialert"
     compileSdk = 37
@@ -29,6 +41,22 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+        if (targetAbi != null) {
+            ndk {
+                abiFilters += targetAbi!!
+            }
+        }
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = releaseStorePassword!!
+                keyAlias = releaseKeyAlias!!
+                keyPassword = releaseKeyPassword!!
+            }
+        }
     }
 
     buildTypes {
@@ -43,6 +71,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
     compileOptions {

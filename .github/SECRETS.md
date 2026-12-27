@@ -28,7 +28,8 @@
    - `DEBUG_KEY_PASSWORD`: `debug123`
 
 #### Release 签名
-1. 使用已有的 `release.jks` (项目根目录已有)
+1. 使用本地已有的 `app/release.jks`（已被 `.gitignore` 忽略，不要提交到仓库）。
+   CI 会把 `RELEASE_SIGNING_KEY` 解码回 `app/release.jks`，`app/build.gradle.kts` 检测到该文件和下面三个密码环境变量时才启用 release 签名。
 
 2. 转换为 Base64:
    ```bash
@@ -73,23 +74,8 @@
 
 ## 安全提示
 
-⚠️ **重要**: `release.jks` 文件已存在于仓库中，这存在安全风险。建议：
+⚠️ **重要**: `release.jks` 是签名私钥，只能保存在本地和 GitHub Secrets 中：
 
-1. 从 Git 历史中移除 `release.jks`:
-   ```bash
-   git filter-branch --force --index-filter \
-     'git rm --cached --ignore-unmatch release.jks' \
-     --prune-empty --tag-name-filter cat -- --all
-   ```
-
-2. 或者使用 `git-filter-repo`:
-   ```bash
-   pip install git-filter-repo
-   git filter-repo --path release.jks --invert-paths
-   ```
-
-3. 将 `release.jks` 添加到 `.gitignore`
-
-4. 在 GitHub Secrets 中配置 `RELEASE_SIGNING_KEY`
-
-5. 强制推送清理后的历史（注意：这会重写 Git 历史，团队需要重新克隆）
+1. 不要把 `release.jks`（或其 Base64）提交到仓库、发到聊天或公开渠道；`.gitignore` 已忽略 `*.jks`。
+2. 妥善备份本地 `app/release.jks` 和密码。丢失后新版本将无法覆盖安装旧版本（签名不一致），用户只能卸载重装、数据会丢失。
+3. 缺少任一 `RELEASE_*` Secret 时，Release 工作流会直接失败，不会产出未签名包。

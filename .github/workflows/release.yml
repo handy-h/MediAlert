@@ -1,13 +1,17 @@
 name: Release
 
+# 推送 vX.Y.Z 格式的 tag 后自动运行：
+# 校验版本 -> 单元测试 -> 编译签名 arm64-v8a release APK（及 universal AAB）
+# -> 验证签名与 ABI -> 创建 GitHub Release 并上传产物。
+# 也可以在 Actions 页面手动触发（workflow_dispatch），会按填写的版本创建 tag 与 Release。
 on:
   push:
     tags:
-      - 'v*'
+      - 'v*.*.*'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 1.0.0)'
+        description: 'Release version (e.g. 1.2.2, must match versionName in app/build.gradle.kts)'
         required: true
         type: string
       prerelease:
@@ -16,58 +20,64 @@ on:
         default: false
         type: boolean
 
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   JAVA_VERSION: '17'
   GRADLE_VERSION: '9.5.0'
+  TARGET_ABI: 'arm64-v8a'
 
 jobs:
   validate:
     name: Validate Version
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      version: ${{ steps.validate.outputs.version }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
 
-      - name: Validate Version Format
+      - name: Validate Version Format And Match
+        id: validate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" == "push" ]; then
-            VERSION=${GITHUB_REF#refs/tags/v}
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
           else
-            VERSION="${{ github.event.inputs.version }}"
+            VERSION="$INPUT_VERSION"
           fi
-          
+
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Invalid version format: $VERSION"
-            echo "Expected format: x.y.z (e.g. 1.2.1)"
+            echo "::error::Invalid version format: $VERSION (expected x.y.z, e.g. tag v1.2.2)"
             exit 1
           fi
-          
-          echo "Valid version: $VERSION"
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
 
-      - name: Check Version in build.gradle.kts
-        run: |
-          if [ "${{ github.event_name }}" == "push" ]; then
-            VERSION=${GITHUB_REF#refs/tags/v}
-          else
-            VERSION="${{ github.event.inputs.version }}"
-          fi
-          
-          APP_VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts || echo "")
-          
+          APP_VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts || true)
           if [ "$APP_VERSION" != "$VERSION" ]; then
-            echo "Warning: Git tag version ($VERSION) does not match build.gradle.kts version ($APP_VERSION)"
-            echo "Please update the version in build.gradle.kts before releasing."
-          else
-            echo "Version matches: $VERSION"
+            echo "::error::Tag version ($VERSION) does not match versionName ($APP_VERSION) in app/build.gradle.kts."
+            echo "Bump versionName to $VERSION (and versionCode) in app/build.gradle.kts, commit, then push the tag again."
+            exit 1
           fi
+
+          echo "Version OK: $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build Release
+    name: Build Signed arm64 Release APK
     runs-on: ubuntu-latest
     needs: validate
     timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
@@ -79,62 +89,99 @@ jobs:
           gradle-version: ${{ env.GRADLE_VERSION }}
           cache-read-only: false
 
-      - name: Decode Release Signing Key
-        run: |
-          echo "${{ secrets.RELEASE_SIGNING_KEY }}" | base64 -d > app/release.jks
-
-      - name: Build Release APK
-        run: ./gradlew assembleRelease
+      - name: Check Signing Secrets
         env:
-          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in RELEASE_SIGNING_KEY RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD RELEASE_STORE_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              missing+=("$name")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing GitHub Actions secrets: ${missing[*]}"
+            echo "Configure them in Settings -> Secrets and variables -> Actions. See .github/SECRETS.md."
+            echo "Refusing to build an unsigned APK that cannot be installed."
+            exit 1
+          fi
+          echo "All signing secrets are present."
+
+      - name: Decode Release Signing Key
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$RELEASE_SIGNING_KEY" | base64 -d > app/release.jks
+          chmod 600 app/release.jks
+          test -s app/release.jks
+
+      - name: Run Unit Tests
+        run: ./gradlew testDebugUnitTest
+
+      - name: Build Release APK (arm64-v8a only)
+        run: ./gradlew assembleRelease -PtargetAbi=${{ env.TARGET_ABI }}
+        env:
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
 
-      - name: Build Release AAB
+      - name: Build Release AAB (universal)
         run: ./gradlew bundleRelease
         env:
-          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
 
-      - name: Verify APK Signature
+      - name: Verify Signature And ABI, Package Artifacts
         run: |
-          jarsigner -verify -verbose -certs app/build/outputs/apk/release/app-release.apk || true
+          set -euo pipefail
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "::error::$APK_SRC not found. Signing was not applied (unsigned APK produced instead)."
+            ls -la app/build/outputs/apk/release/ || true
+            exit 1
+          fi
 
-      - name: Generate Checksums
-        run: |
-          cd app/build/outputs
-          echo "# MediAlert Release Checksums" > checksums.txt
-          echo "Version: ${{ env.VERSION }}" >> checksums.txt
-          echo "Date: $(date -u +%Y-%m-%d\ %H:%M:%S\ UTC)" >> checksums.txt
-          echo "Commit: ${{ github.sha }}" >> checksums.txt
-          echo "" >> checksums.txt
-          echo "APK SHA256:" >> checksums.txt
-          sha256sum apk/release/*.apk >> checksums.txt
-          echo "" >> checksums.txt
-          echo "AAB SHA256:" >> checksums.txt
-          sha256sum bundle/release/*.aab >> checksums.txt
+          mkdir -p dist
+          APK_NAME="MediAlert-v${VERSION}-${TARGET_ABI}.apk"
+          cp "$APK_SRC" "dist/$APK_NAME"
+          cp app/build/outputs/bundle/release/app-release.aab "dist/MediAlert-v${VERSION}.aab"
 
-      - name: Upload Release APK
+          BUILD_TOOLS_DIR="$ANDROID_HOME/build-tools/37.0.0"
+          if [ ! -x "$BUILD_TOOLS_DIR/apksigner" ]; then
+            BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)
+          fi
+          echo "Using build-tools: $BUILD_TOOLS_DIR"
+
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "dist/$APK_NAME"
+
+          NATIVE_CODE=$("$BUILD_TOOLS_DIR/aapt" dump badging "dist/$APK_NAME" | grep '^native-code:' || true)
+          echo "APK $NATIVE_CODE"
+          if [ "$NATIVE_CODE" != "native-code: '${TARGET_ABI}'" ]; then
+            echo "::error::APK is not ${TARGET_ABI}-only: $NATIVE_CODE"
+            exit 1
+          fi
+          if unzip -l "dist/$APK_NAME" | grep -E 'lib/(armeabi-v7a|x86|x86_64)/'; then
+            echo "::error::APK contains native libraries for other ABIs."
+            exit 1
+          fi
+
+          (cd dist && sha256sum ./*.apk ./*.aab > checksums.txt)
+          cat dist/checksums.txt
+          ls -lh dist/
+
+      - name: Upload Release Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-apk
-          path: app/build/outputs/apk/release/*.apk
+          name: MediAlert-v${{ env.VERSION }}-${{ env.TARGET_ABI }}
+          path: dist/*
           retention-days: 30
-
-      - name: Upload Release AAB
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-aab
-          path: app/build/outputs/bundle/release/*.aab
-          retention-days: 30
-
-      - name: Upload Checksums
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-checksums
-          path: app/build/outputs/checksums.txt
-          retention-days: 30
+          if-no-files-found: error
 
       - name: Clean Signing Key
         if: always()
@@ -143,80 +190,74 @@ jobs:
   create-release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
-    needs: build
+    needs: [validate, build]
     timeout-minutes: 10
     permissions:
       contents: write
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
     steps:
-      - name: Download Release APK
+      - name: Download Release Artifacts
         uses: actions/download-artifact@v4
         with:
-          name: release-apk
-          path: ./artifacts/apk
-
-      - name: Download Release AAB
-        uses: actions/download-artifact@v4
-        with:
-          name: release-aab
-          path: ./artifacts/aab
-
-      - name: Download Checksums
-        uses: actions/download-artifact@v4
-        with:
-          name: release-checksums
-          path: ./artifacts
+          name: MediAlert-v${{ env.VERSION }}-${{ env.TARGET_ABI }}
+          path: ./dist
 
       - name: Generate Release Notes
         run: |
+          set -euo pipefail
           cat > release-notes.md << EOF
-          # MediAlert v${{ env.VERSION }}
-          
+          # MediAlert v${VERSION}
+
           ## Downloads
-          - **APK**: Direct install for Android devices
-          - **AAB**: For Google Play Store upload
-          
+          - **MediAlert-v${VERSION}-arm64-v8a.apk**: Signed release APK for 64-bit ARM Android devices (arm64-v8a only), direct install
+          - **MediAlert-v${VERSION}.aab**: Universal Android App Bundle for Google Play upload
+          - **checksums.txt**: SHA256 checksums
+
           ## Verification
-          Verify file integrity using SHA256 checksums:
-          
           \`\`\`
-          $(cat ./artifacts/checksums.txt | grep -v "^#")
+          $(cat ./dist/checksums.txt)
           \`\`\`
-          
+
           ## Installation
-          1. Download the APK file
-          2. Enable "Install from unknown sources" in Android settings
-          3. Install the APK
-          
+          1. Download the arm64-v8a APK (most phones from the last decade)
+          2. Allow installation from your browser/file manager when Android asks
+          3. Install the APK; upgrades keep your data as long as the signing key is unchanged
+
           ---
-          *This Release was created automatically by GitHub Actions.*
+          *This Release was created automatically by GitHub Actions from tag v${VERSION} (${{ github.sha }}).*
           EOF
+          cat release-notes.md
 
       - name: Create Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
-          name: "MediAlert v${{ env.VERSION }}"
+          tag_name: v${{ env.VERSION }}
+          name: MediAlert v${{ env.VERSION }}
           body_path: release-notes.md
           files: |
-            ./artifacts/apk/*.apk
-            ./artifacts/aab/*.aab
-            ./artifacts/checksums.txt
+            ./dist/*.apk
+            ./dist/*.aab
+            ./dist/checksums.txt
+          fail_on_unmatched_files: true
           prerelease: ${{ github.event.inputs.prerelease || false }}
-          token: ${{ secrets.GITHUB_TOKEN }}
 
   notify:
     name: Send Notification
     runs-on: ubuntu-latest
-    needs: create-release
-    if: always()
+    needs: [validate, create-release]
+    if: always() && needs.create-release.result == 'success'
     timeout-minutes: 5
+    env:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
     steps:
       - name: Notify Slack
-        if: env.SLACK_WEBHOOK_URL != '' && needs.create-release.result == 'success'
+        if: env.SLACK_WEBHOOK_URL != ''
         uses: slackapi/slack-github-action@v3
         with:
           payload: |
             {
-              "text": "MediAlert new release published",
+              "text": "MediAlert v${{ needs.validate.outputs.version }} released (arm64-v8a APK)",
               "blocks": [
                 {
                   "type": "header",
@@ -230,11 +271,11 @@ jobs:
                   "fields": [
                     {
                       "type": "mrkdwn",
-                      "text": "*Version:*\nv${{ env.VERSION }}"
+                      "text": "*Version:*\nv${{ needs.validate.outputs.version }}"
                     },
                     {
                       "type": "mrkdwn",
-                      "text": "*Type:*\n${{ github.event.inputs.prerelease && 'Prerelease' || 'Stable Release' }}"
+                      "text": "*APK:*\narm64-v8a, signed"
                     }
                   ]
                 },
@@ -247,12 +288,10 @@ jobs:
                         "type": "plain_text",
                         "text": "View Release"
                       },
-                      "url": "${{ github.server_url }}/${{ github.repository }}/releases/tag/v${{ env.VERSION }}"
+                      "url": "${{ github.server_url }}/${{ github.repository }}/releases/tag/v${{ needs.validate.outputs.version }}"
                     }
                   ]
                 }
               ]
             }
-        env:
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         continue-on-error: true
