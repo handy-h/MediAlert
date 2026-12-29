@@ -91,13 +91,69 @@ app/src/main/java/com/handy/medialert/
 └── MediAlertApplication.kt  # Application，DB/Repo 单例，通知渠道
 ```
 
-## 开发环境
+## 开发环境与部署依赖
 
-- **JDK 17**（JBR 21 与 Android SDK platform jar 不兼容）
-- **Android SDK**：compileSdk 37，targetSdk 37，minSdk 26
-- **Gradle**：9.5.0（wrapper）
+手动安装的只有 **JDK 17** 和 **Android SDK** 两样：Gradle 由项目 wrapper 自动下载，
+Kotlin / AndroidX / ML Kit 等库依赖由 Gradle 从 `google()` 与 Maven Central 自动下载
+（`settings.gradle.kts` 中另配了阿里云镜像加速）。**不需要 Node.js。**
 
-首次构建前，确认 `JAVA_HOME` 指向 JDK 17。如遇 Room/KSP 编译时 tmpdir 权限错误，参考 `gradle.properties` 中的注释配置临时目录。
+### 需手动安装的运行依赖
+
+| 依赖 | 版本 | 官方下载 | 说明 |
+|------|------|----------|------|
+| JDK | **17**（已验证 Oracle JDK 17.0.12） | [Oracle JDK 17 归档](https://www.oracle.com/java/technologies/javase/jdk17-archive-downloads.html) / [Eclipse Temurin 17](https://adoptium.net/temurin/releases/?version=17) | 必须 17：Android Studio 自带的 JBR 21 与 Android SDK platform jar 不兼容；`JAVA_HOME` 须指向 JDK 17 |
+| Gradle | **9.9.4**（wrapper 自动下载，无需手动装） | [gradle-9.9.4-bin.zip](https://services.gradle.org/distributions/gradle-9.9.4-bin.zip) / [Gradle 官方发布页](https://gradle.org/releases/) | 2026-12-29 已在 Fedora 上用 `./gradlew`（9.9.4）跑通全部 157 个单元测试 |
+| Android cmdline-tools | **24.0** | [Android 官方下载页](https://developer.android.com/studio#command-tools) / [Linux 直链](https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip) | 解压到 `<SDK>/cmdline-tools/latest/`；Windows/macOS 版在官方下载页选对应系统 |
+| Android platform-tools | **37.0.3**（含 adb） | 由 sdkmanager 安装（见下） | |
+| Android SDK Platform | **android-37.0**（compileSdk / targetSdk 37，minSdk 26） | 由 sdkmanager 安装（见下） | |
+| Android SDK Build-Tools | **37.0.0**（`app/build.gradle.kts` 中锁定） | 由 sdkmanager 安装（见下） | |
+| Android Studio（可选） | 最新稳定版 | [Android Studio 官方下载](https://developer.android.com/studio) | 只作 IDE 用；不要把它的 JBR 21 设为 `JAVA_HOME` |
+| Git（可选） | 任意近期版本 | [Git 官方下载](https://git-scm.com/downloads) | 克隆仓库用 |
+
+Android SDK 组件安装（装好 cmdline-tools 后执行）：
+
+```bash
+export ANDROID_HOME=/path/to/android-sdk
+yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --sdk_root=$ANDROID_HOME --licenses
+$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --sdk_root=$ANDROID_HOME \
+    "platform-tools" "platforms;android-37.0" "build-tools;37.0.0"
+```
+
+环境变量（bash 示例，fish 把 `export X=Y` 换成 `set -gx X Y`）：
+
+```bash
+export JAVA_HOME=/path/to/jdk-17
+export ANDROID_HOME=/path/to/android-sdk
+export PATH=$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH
+```
+
+首次构建前确认 `JAVA_HOME` 指向 JDK 17。如遇 Room/KSP 编译时 tmpdir 权限错误，
+参考 `gradle.properties` 中的注释配置临时目录。
+
+### Gradle 自动下载的依赖（无需手动安装）
+
+来源：[Google Maven](https://maven.google.com)、[Maven Central](https://repo.maven.apache.org/maven2/)、
+[Gradle Plugin Portal](https://plugins.gradle.org)。版本以 `build.gradle.kts` 与 `app/build.gradle.kts` 为准：
+
+| 依赖 | 版本 |
+|------|------|
+| Android Gradle Plugin | 9.2.1 |
+| Kotlin（android + compose 插件） | 2.2.10 |
+| KSP | 2.3.9 |
+| Compose BOM | 2026.06.01 |
+| androidx.core:core-ktx | 1.19.0 |
+| androidx.lifecycle（runtime / viewmodel） | 2.11.0 |
+| androidx.activity:activity-compose | 1.13.0 |
+| Room（runtime / ktx / compiler） | 2.8.4 |
+| Navigation Compose | 2.9.8 |
+| kotlinx-coroutines-android | 1.11.0 |
+| CameraX（core / camera2 / lifecycle / view） | 1.7.0 |
+| ML Kit barcode-scanning | 17.3.0 |
+| ML Kit text-recognition-chinese | 16.0.1 |
+| play-services-tasks | 18.2.0 |
+| OpenCSV | 5.12.0 |
+| 测试：JUnit / MockK / coroutines-test | 4.13.2 / 1.14.11 / 1.11.0 |
+| Instrumented 测试：androidx.test ext-junit / core / runner / espresso-core | 1.3.0 / 1.7.0 / 1.7.0 / 3.7.0 |
 
 ## 构建与运行
 
